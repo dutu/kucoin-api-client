@@ -153,7 +153,7 @@ export class AccountWrapper extends RestWrapper {
         endpoint: '/api/v3/sub/user/futures/enable',
         method: 'POST',
         requiresAuth: true,
-        baseUrl: 'futures',
+        baseUrl: 'spot',
         params,
       })
     },

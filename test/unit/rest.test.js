@@ -126,6 +126,20 @@ describe('REST endpoint definitions', function () {
     assert.deepEqual(config.params, { symbol: 'BTC-USDT' })
   })
 
+  it('uses the Spot REST host for sub-account futures permissions', async function () {
+    const kucoin = new Kucoin(credentials)
+    await kucoin.account.subAccount.addSubAccountFuturesPermission({
+      subName: 'sub-account',
+    })
+
+    const config = lastRequest()
+    assert.equal(config.method, 'post')
+    assert.equal(
+      config.url,
+      'https://api.kucoin.com/api/v3/sub/user/futures/enable',
+    )
+  })
+
   it('uses public margin market-data endpoints without credentials', async function () {
     const kucoin = new Kucoin()
     for (const call of [
