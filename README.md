@@ -157,7 +157,7 @@ const kucoin = new Kucoin({
   apiKeyVersion: process.env.KUCOIN_API_KEY_VERSION,
 })
 
-function onOrderbook(orderbook, metadata) {
+function onOrderbook(orderbook) {
   if (!orderbook) {
     console.log('Orderbook is being synchronized')
     return
