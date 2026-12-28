@@ -32,6 +32,10 @@ class FakeManagedWebSocket extends EventEmitter {
     this.emit('available', { type: 'welcome' })
   }
 
+  ack() {
+    this.push({ type: 'ack' })
+  }
+
   push(message) {
     this.callback(message)
   }
@@ -71,6 +75,68 @@ function spotUpdate({ start, end, asks = [], bids = [], time = 20 }) {
 }
 
 describe('Orderbook subscriptions', function () {
+  it('waits for subscription acknowledgement before requesting a snapshot', async function () {
+    let socket
+    let snapshotRequests = 0
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => {
+        snapshotRequests += 1
+        return spotSnapshot(10)
+      },
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const callback = () => {}
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.makeAvailable()
+    await flushTasks()
+    assert.equal(snapshotRequests, 0)
+
+    socket.ack()
+    await flushTasks()
+    assert.equal(snapshotRequests, 1)
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
+  it('starts snapshot synchronization after the first valid orderbook update', async function () {
+    let socket
+    let snapshotRequests = 0
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => {
+        snapshotRequests += 1
+        return spotSnapshot(10)
+      },
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.makeAvailable()
+    socket.push({
+      type: 'message',
+      subject: 'trade.l2update',
+      data: { sequenceStart: 'invalid', sequenceEnd: 'invalid' },
+    })
+    await flushTasks()
+    assert.equal(snapshotRequests, 0)
+
+    socket.push(spotUpdate({ start: 10, end: 11 }))
+    await flushTasks()
+
+    assert.equal(snapshotRequests, 1)
+    assert.equal(updates.filter(Boolean)[0].sequence, 11)
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
   it('shares one feed, supports multiple subscribers and handles omitted depth', async function () {
     const sockets = []
     const manager = createOrderbookSubscriptionManager({
@@ -110,6 +176,7 @@ describe('Orderbook subscriptions', function () {
     assert.equal(sockets[0].socket.subscription.topic, '/market/level2:BTC-USDT')
 
     sockets[0].socket.makeAvailable()
+    sockets[0].socket.ack()
     await flushTasks()
 
     const fullBooks = () => fullUpdates.map(([book]) => book).filter(Boolean)
@@ -193,6 +260,7 @@ describe('Orderbook subscriptions', function () {
     const books = () => updates.filter(Boolean)
 
     manager.subscribe({ symbol: 'BTC-USDT', depth: 2 }, callback)
+    socket.makeAvailable()
     socket.push(
       spotUpdate({
         start: 10,
@@ -200,7 +268,6 @@ describe('Orderbook subscriptions', function () {
         asks: [['103', '9', '11']],
       }),
     )
-    socket.makeAvailable()
     await flushTasks()
 
     assert.equal(books().length, 1)
@@ -241,6 +308,7 @@ describe('Orderbook subscriptions', function () {
 
     manager.subscribe({ symbol: 'BTC-USDT' }, fullCallback)
     socket.makeAvailable()
+    socket.ack()
     await flushTasks()
 
     manager.subscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallback)
@@ -279,6 +347,7 @@ describe('Orderbook subscriptions', function () {
     manager.subscribe({ symbol: 'BTC-USDT' }, fullCallback)
     manager.subscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallback)
     socket.makeAvailable()
+    socket.ack()
     await flushTasks()
 
     fullBooks()[0].asks[0][1] = '999'
@@ -328,6 +397,7 @@ describe('Orderbook subscriptions', function () {
     const callback = (book) => updates.push(book)
 
     manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    sockets[0].makeAvailable()
     sockets[0].push(
       spotUpdate({
         start: 10,
@@ -338,7 +408,6 @@ describe('Orderbook subscriptions', function () {
         ],
       }),
     )
-    sockets[0].makeAvailable()
     await flushTasks()
 
     const books = () => updates.filter(Boolean)
@@ -354,6 +423,10 @@ describe('Orderbook subscriptions', function () {
 
     sockets[0].emit('close', 1006, Buffer.alloc(0))
     sockets[0].makeAvailable()
+    await flushTasks()
+    assert.equal(books().at(-1).sequence, '20')
+
+    sockets[0].ack()
     await flushTasks()
     assert.equal(updates.at(-1).sequence, '30')
 
@@ -385,6 +458,7 @@ describe('Orderbook subscriptions', function () {
 
     manager.subscribe({ symbol: 'BTC-USDT' }, callback)
     socket.makeAvailable()
+    socket.ack()
     await flushTasks()
     assert.equal(snapshotRequests, 1)
 
@@ -413,6 +487,7 @@ describe('Orderbook subscriptions', function () {
 
     manager.subscribe({ symbol: 'BTC-USDT' }, callback)
     socket.makeAvailable()
+    socket.ack()
     await flushTasks()
 
     socket.push(
@@ -455,11 +530,13 @@ describe('Orderbook subscriptions', function () {
 
     manager.subscribe({ symbol: 'BTC-USDT' }, callback)
     sockets[0].makeAvailable()
+    sockets[0].ack()
     await flushTasks()
     assert.equal(resolvers.length, 1)
 
     sockets[0].emit('close', 1006, Buffer.alloc(0))
     sockets[0].makeAvailable()
+    sockets[0].ack()
     await flushTasks()
     assert.equal(resolvers.length, 2)
 
@@ -505,6 +582,7 @@ describe('Orderbook subscriptions', function () {
       '/contractMarket/level2:XBTUSDTM',
     )
     socket.makeAvailable()
+    socket.ack()
     await flushTasks()
 
     socket.push({
@@ -555,6 +633,7 @@ describe('Orderbook subscriptions', function () {
 
     manager.subscribe({ symbol: 'XBTUSDTM', market: 'futures' }, callback)
     socket.makeAvailable()
+    socket.ack()
     await flushTasks()
 
     socket.push({
@@ -606,6 +685,7 @@ describe('Orderbook subscriptions', function () {
 
     manager.subscribe({ symbol: 'BTC-USDT' }, callback)
     socket.makeAvailable()
+    socket.ack()
     await flushTasks()
     assert.ok(snapshotSignal)
     assert.equal(snapshotSignal.aborted, false)

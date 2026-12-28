@@ -64,6 +64,8 @@ class OrderbookManager extends EventEmitter {
   #cache = []
   #snapshotController
   #isActive = true
+  #connectionAvailable = false
+  #subscriptionActive = false
 
   constructor({ symbol, market, createWebSocket, getSnapshot, debug = debugOrderbook }) {
     super()
@@ -112,15 +114,19 @@ class OrderbookManager extends EventEmitter {
 
   #onAvailable = () => {
     if (!this.#isActive) return
+    this.#connectionAvailable = true
+    this.#subscriptionActive = false
     this.#snapshotController?.abort()
+    this.#snapshotController = undefined
     this.#book = undefined
     this.#bookSequence = undefined
     this.emit('orderbook', undefined)
-    this.#startSnapshot()
   }
 
   #onClose = () => {
     if (!this.#isActive) return
+    this.#connectionAvailable = false
+    this.#subscriptionActive = false
     this.#snapshotController?.abort()
     this.#snapshotController = undefined
     this.#cache = []
@@ -182,12 +188,18 @@ class OrderbookManager extends EventEmitter {
   }
 
   #onWebSocketMessage = (message) => {
+    if (message?.type === 'ack') {
+      this.#activateSubscription()
+      return
+    }
+
     const update = this.#parseWebSocketMessage(message)
     if (!update) return
 
     if (!this.#book) {
       this.#cache.push(update)
       if (this.#cache.length > maxBufferedUpdates) this.#cache.shift()
+      this.#activateSubscription()
       return
     }
 
@@ -203,6 +215,18 @@ class OrderbookManager extends EventEmitter {
         minModifiedIndex: result.minModifiedIndex ?? 0,
       })
     }
+  }
+
+  #activateSubscription() {
+    if (
+      !this.#isActive ||
+      !this.#connectionAvailable ||
+      this.#subscriptionActive
+    ) {
+      return
+    }
+    this.#subscriptionActive = true
+    this.#startSnapshot()
   }
 
   #applyLiveUpdate(update) {

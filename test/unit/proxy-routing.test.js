@@ -247,7 +247,11 @@ async function startFakeKucoinOrigin() {
     const connectId = new URL(req.url, 'https://api.kucoin.com').searchParams.get('connectId')
     socket.send(JSON.stringify({ type: 'welcome', id: connectId }))
     socket.on('message', (data) => {
-      webSocketMessages.push(JSON.parse(data.toString()))
+      const message = JSON.parse(data.toString())
+      webSocketMessages.push(message)
+      if (message.type === 'subscribe' && message.response) {
+        socket.send(JSON.stringify({ type: 'ack', id: message.id }))
+      }
     })
   })
 
