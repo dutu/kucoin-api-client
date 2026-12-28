@@ -90,9 +90,7 @@ class OrderbookManager extends EventEmitter {
     )
     this.#webSocket.on('available', this.#onAvailable)
     this.#webSocket.on('close', this.#onClose)
-    this.#webSocket.on('error', () => {
-      this.#debug('snapshot or WebSocket error')
-    })
+    this.#webSocket.on('error', this.#onWebSocketError)
     void this.#webSocket.connect()
   }
 
@@ -138,6 +136,12 @@ class OrderbookManager extends EventEmitter {
     this.#cache = []
     this.#book = undefined
     this.#bookSequence = undefined
+    this.emit('orderbook', undefined)
+  }
+
+  #onWebSocketError = () => {
+    if (!this.#isActive) return
+    this.#debug('snapshot or WebSocket error')
     this.emit('orderbook', undefined)
   }
 

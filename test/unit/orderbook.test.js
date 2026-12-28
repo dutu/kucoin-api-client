@@ -137,6 +137,27 @@ describe('Orderbook subscriptions', function () {
     manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
   })
 
+  it('notifies subscribers when the WebSocket reports a transport error', function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.emit('error', new Error('token request failed'))
+    socket.emit('error', new Error('proxy connection failed'))
+
+    assert.deepEqual(updates, [undefined, undefined])
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
   it('requires depth to be a positive integer', async function () {
     let socket
     let webSocketsCreated = 0
