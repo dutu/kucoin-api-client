@@ -155,19 +155,29 @@ const kucoin = new Kucoin({
   apiKeyVersion: process.env.KUCOIN_API_KEY_VERSION,
 })
 
+function onOrderbook(orderbook, metadata) {
+  if (!orderbook) {
+    console.log('Orderbook is being synchronized')
+    return
+  }
+  console.log(orderbook.sequence, orderbook.asks, orderbook.bids)
+}
+
 kucoin.orderbook.subscribe(
-  { market: 'spot', symbol: 'BTC-USDT' },
-  (orderbook, metadata) => {
-    if (!orderbook) {
-      console.log('Orderbook is being synchronized')
-      return
-    }
-    console.log(orderbook.sequence, orderbook.asks, orderbook.bids)
-  },
+  { market: 'spot', symbol: 'BTC-USDT', depth: 20 },
+  onOrderbook,
+)
+
+// Later, release this subscriber:
+kucoin.orderbook.unsubscribe(
+  { market: 'spot', symbol: 'BTC-USDT', depth: 20 },
+  onOrderbook,
 )
 ```
 
 `subscribe()` accepts `market: 'spot'` (default), `symbol`, an optional positive-integer `depth`, and a callback. When `depth` is omitted, callbacks receive the full maintained orderbook. When it is set, callbacks always receive the depth-limited initial synchronized book, including when joining an already synchronized subscription; subsequent changes trigger an update only when they affect the requested top levels. Price and quantity values are normalized to strings in delivered orderbooks, including numeric Futures REST snapshot levels, without modifying the original REST response. Each callback receives its own copy of the `asks` and `bids` arrays and price levels, so changes made to a delivered orderbook do not affect the maintained book or other callbacks. Exceptions thrown by a subscriber callback are isolated and do not interrupt orderbook synchronization or delivery to other subscribers.
+
+To remove a subscriber, call `unsubscribe({ market, symbol, depth }, callback)` with the same callback reference and exact subscription options. An omitted `depth` identifies a full-orderbook subscriber and must also be omitted when unsubscribing; `depth: 20` only removes the callback registered for `depth: 20`. Passing a different depth than the one used to subscribe throws instead of removing another subscriber. `market` defaults to `'spot'`, so omitting it is equivalent to passing `market: 'spot'`.
 
 Subscribers for the same market and symbol share one WebSocket feed and one snapshot synchronizer. Buffered WebSocket updates are replayed against a REST snapshot, sequence gaps trigger a fresh snapshot, and reconnects reset and resynchronize the book. Initial and reconnected sessions request a snapshot only after KuCoin acknowledges the subscription or sends the first valid incremental update, so the feed is active before the snapshot is captured. Up to 1,000 recent updates are buffered while awaiting a snapshot; if persistent failures discard older updates, synchronization waits for a snapshot that overlaps the retained window. Multiple callbacks and multiple depths are tracked independently. Removing the final subscriber closes the underlying feed and releases its snapshot loop.
 
