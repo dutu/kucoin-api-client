@@ -52,6 +52,6 @@ Run the authenticated command from the table in the same shell.
 GitHub Actions runs:
 
 * Offline unit tests on Node.js 22, 24 and 26.
-* A packed-installation smoke test on Node.js 22, verifying installation, native ESM named/default imports and CommonJS interoperability.
+* A packed-installation smoke test on Node.js 22.13.0, verifying installation, native ESM named/default imports and CommonJS interoperability.
 
 Live exchange integration tests are excluded from CI because they require account credentials and must not depend on exchange availability.
