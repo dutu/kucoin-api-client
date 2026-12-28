@@ -179,6 +179,87 @@ describe('Orderbook subscriptions', function () {
     )
   })
 
+  it('delivers an initial depth-limited book when buffered updates only affect deeper levels', async function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+    const books = () => updates.filter(Boolean)
+
+    manager.subscribe({ symbol: 'BTC-USDT', depth: 2 }, callback)
+    socket.push(
+      spotUpdate({
+        start: 10,
+        end: 11,
+        asks: [['103', '9', '11']],
+      }),
+    )
+    socket.makeAvailable()
+    await flushTasks()
+
+    assert.equal(books().length, 1)
+    assert.equal(books()[0].sequence, 11)
+    assert.deepEqual(books()[0].asks, [
+      ['100', '1'],
+      ['101', '2'],
+    ])
+    assert.deepEqual(books()[0].bids, [
+      ['90', '5'],
+      ['89', '6'],
+    ])
+
+    socket.push(
+      spotUpdate({
+        start: 11,
+        end: 12,
+        asks: [['103', '0', '12']],
+      }),
+    )
+    assert.equal(books().length, 1, 'outside-depth incremental updates should be filtered')
+
+    manager.unsubscribe({ symbol: 'BTC-USDT', depth: 2 }, callback)
+  })
+
+  it('delivers the synchronized book immediately to a newly registered depth subscriber', async function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const fullCallback = () => {}
+    const updates = []
+    const depthCallback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, fullCallback)
+    socket.makeAvailable()
+    await flushTasks()
+
+    manager.subscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallback)
+
+    assert.equal(updates.length, 1)
+    assert.equal(updates[0].sequence, '10')
+    assert.deepEqual(updates[0].asks, [
+      ['100', '1'],
+      ['101', '2'],
+    ])
+    assert.deepEqual(updates[0].bids, [
+      ['90', '5'],
+      ['89', '6'],
+    ])
+
+    manager.unsubscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallback)
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, fullCallback)
+  })
+
   it('replays cached updates onto a snapshot and recovers from sequence gaps and reconnects', async function () {
     const sockets = []
     const snapshots = [spotSnapshot(10), spotSnapshot(20), spotSnapshot(30)]

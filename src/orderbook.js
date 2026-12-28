@@ -78,6 +78,10 @@ class OrderbookManager extends EventEmitter {
     void this.#webSocket.connect()
   }
 
+  get currentOrderbook() {
+    return this.#book
+  }
+
   destroy() {
     if (!this.#isActive) return
     this.#isActive = false
@@ -333,6 +337,7 @@ class OrderbookManager extends EventEmitter {
     this.#cache = []
     this.#debug('%s %s synchronized at %s', this.#market, this.#symbol, this.#bookSequence)
     this.emit('orderbook', this.#book, {
+      initial: true,
       minModifiedIndex: minModifiedIndex ?? 0,
     })
     return true
@@ -413,7 +418,7 @@ export function createOrderbookSubscriptionManager({
       callback(orderbook)
       return
     }
-    if (params?.minModifiedIndex >= Number(depth)) return
+    if (!params?.initial && params?.minModifiedIndex >= Number(depth)) return
 
     callback({
       sequence: orderbook.sequence,
@@ -461,6 +466,10 @@ export function createOrderbookSubscriptionManager({
     }
     subscribers.add(registration)
     manager.on('orderbook', registration.handler)
+
+    if (manager.currentOrderbook) {
+      sendToSubscriber(registration, manager.currentOrderbook, { initial: true })
+    }
   }
 
   function unsubscribe({ symbol, market = 'spot', depth }, callback) {
