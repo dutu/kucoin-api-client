@@ -375,11 +375,15 @@ export class RestClient {
       throw exchangeError
     }
 
-    this.#onApiCallRateInfo?.({
-      limit: response.headers?.['gw-ratelimit-limit'],
-      remaining: response.headers?.['gw-ratelimit-remaining'],
-      reset: response.headers?.['gw-ratelimit-reset'],
-    })
+    try {
+      this.#onApiCallRateInfo?.({
+        limit: response.headers?.['gw-ratelimit-limit'],
+        remaining: response.headers?.['gw-ratelimit-remaining'],
+        reset: response.headers?.['gw-ratelimit-reset'],
+      })
+    } catch {
+      debugRest('%s %s rate-limit observer failed', requestMethod, safePath)
+    }
     debugRest('%s %s completed (%s)', requestMethod, safePath, response.status)
     return response.data
   }

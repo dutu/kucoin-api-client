@@ -299,6 +299,39 @@ describe('Authenticated REST', function () {
     await kucoin.spot.market.getAllSymbols()
     assert.deepEqual(calls, [{ limit: '100', remaining: '99', reset: '500' }])
   })
+
+  it('does not reject a successful request when the rate-limit observer throws', async function (t) {
+    adapter.mock.mockImplementation(async () => ({
+      status: 200,
+      statusText: 'OK',
+      headers: {
+        'gw-ratelimit-limit': '100',
+        'gw-ratelimit-remaining': '99',
+        'gw-ratelimit-reset': '500',
+      },
+      data: { code: '200000', data: [] },
+    }))
+    const previousNamespaces = Debug.disable()
+    t.after(() => Debug.enable(previousNamespaces))
+    Debug.enable('kucoin:rest')
+    const log = t.mock.method(Debug, 'log', () => {})
+    const kucoin = new Kucoin({
+      onApiCallRateInfo: () => {
+        throw new Error('observer failed')
+      },
+    })
+
+    assert.deepEqual(await kucoin.spot.market.getAllSymbols(), {
+      code: '200000',
+      data: [],
+    })
+
+    const messages = log.mock.calls
+      .map((call) => stripVTControlCharacters(call.arguments.join(' ')))
+      .join('\n')
+    assert.match(messages, /rate-limit observer failed GET \/api\/v2\/symbols/)
+    assert.doesNotMatch(messages, /Error: observer failed/)
+  })
 })
 
 describe('REST errors', function () {
