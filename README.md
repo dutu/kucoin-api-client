@@ -82,7 +82,7 @@ REST methods preserve KuCoin's response envelope and are grouped on the client:
 * `kucoin.margin`: `market`, `orders`, `debit`, `credit`, and `riskLimit`
 * `kucoin.futures`: `market`
 
-Pass endpoint parameters in one object using the names from the [KuCoin API documentation](https://www.kucoin.com/docs-new). Public methods can be called without credentials; authenticated methods send the configured API key version and sign the exact transmitted request.
+Pass endpoint parameters in one object using the names from the [KuCoin API documentation](https://www.kucoin.com/docs-new). Public methods can be called without credentials. Authenticated methods send the configured API key version and sign KuCoin's unencoded logical URL (the path and query string before URL encoding) and the exact transmitted JSON body when one is sent, while transmitting URL-encoded path and query values.
 
 The client does not enforce rate limits or retry REST requests. Handle request frequency and retries in the application. A transport failure can occur after KuCoin has accepted a state-changing request, so verify the result before retrying.
 
