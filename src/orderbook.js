@@ -198,6 +198,11 @@ class OrderbookManager extends EventEmitter {
   }
 
   #onWebSocketMessage = (message) => {
+    if (message?.type === 'error') {
+      this.#onWebSocketError()
+      return
+    }
+
     if (message?.type === 'ack') {
       this.#activateSubscription()
       return

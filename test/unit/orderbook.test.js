@@ -158,6 +158,41 @@ describe('Orderbook subscriptions', function () {
     manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
   })
 
+  it('loses synchronization when a subscription receives an exchange error', async function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.makeAvailable()
+    socket.ack()
+    await flushTasks()
+    assert.equal(updates.at(-1).sequence, '10')
+
+    socket.push({
+      type: 'error',
+      code: 404,
+      data: 'topic does not exist',
+    })
+
+    assert.equal(updates.at(-1), undefined)
+
+    const lateUpdates = []
+    const lateCallback = (book) => lateUpdates.push(book)
+    manager.subscribe({ symbol: 'BTC-USDT' }, lateCallback)
+    assert.deepEqual(lateUpdates, [])
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, lateCallback)
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
   it('clears shared orderbook state when the WebSocket reports an error', async function () {
     let socket
     const manager = createOrderbookSubscriptionManager({
