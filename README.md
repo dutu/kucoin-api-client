@@ -54,7 +54,7 @@ Grant only the permissions required by the application. Never commit or log API 
 | `restTimeout` | Axios timeout for REST requests, in milliseconds | `5000` |
 | `socksProxyUri` | SOCKS proxy URI for all REST and WebSocket traffic | Direct connection |
 
-Credentials are optional for public operations. Authenticated REST methods reject when any credential field is missing. `newAuthenticatedWebSocket()` throws synchronously when credentials are incomplete. An explicit `restTimeout` of `0` disables the REST timeout.
+Credentials are optional for public operations. Authenticated REST methods reject when any credential field is missing. `newAuthenticatedWebSocket()` and Spot `orderbook.subscribe()` throw synchronously when credentials are incomplete. An explicit `restTimeout` of `0` disables the REST timeout.
 
 ### Debug logging
 
@@ -148,7 +148,12 @@ By default, heartbeat interval and heartbeat timeout come from the token respons
 ## Orderbook management
 
 ```js
-const kucoin = new Kucoin()
+const kucoin = new Kucoin({
+  apiKey: process.env.KUCOIN_API_KEY,
+  apiSecret: process.env.KUCOIN_API_SECRET,
+  apiPassphrase: process.env.KUCOIN_API_PASSPHRASE,
+  apiKeyVersion: process.env.KUCOIN_API_KEY_VERSION,
+})
 
 kucoin.orderbook.subscribe(
   { market: 'spot', symbol: 'BTC-USDT' },
@@ -164,9 +169,9 @@ kucoin.orderbook.subscribe(
 
 `subscribe()` accepts `market: 'spot'` (default), `symbol`, an optional numeric `depth`, and a callback. When `depth` is omitted, callbacks receive the full maintained orderbook. When it is set, only changes affecting the requested top levels trigger a depth-limited update.
 
-Subscribers for the same market and symbol share one WebSocket feed and one snapshot synchronizer. Buffered WebSocket updates are replayed against a REST snapshot, sequence gaps trigger a fresh snapshot, and reconnects reset and resynchronize the book. Multiple callbacks and multiple depths are tracked independently. Removing the final subscriber closes the underlying feed and releases its snapshot loop.
+Subscribers for the same market and symbol share one WebSocket feed and one snapshot synchronizer. Buffered WebSocket updates are replayed against a REST snapshot, sequence gaps trigger a fresh snapshot, and reconnects reset and resynchronize the book. Up to 1,000 recent updates are buffered while awaiting a snapshot; if persistent failures discard older updates, synchronization waits for a snapshot that overlaps the retained window. Multiple callbacks and multiple depths are tracked independently. Removing the final subscriber closes the underlying feed and releases its snapshot loop.
 
-The Spot full-orderbook snapshot endpoint requires credentials; the Futures snapshot is public. The official [KuCoin API documentation](https://www.kucoin.com/docs-new) remains the source of truth for endpoint fields and limits.
+Spot subscriptions validate credentials synchronously before opening a WebSocket. The Spot full-orderbook snapshot endpoint requires credentials; the Futures snapshot is public. The official [KuCoin API documentation](https://www.kucoin.com/docs-new) remains the source of truth for endpoint fields and limits.
 
 ## SOCKS proxy
 

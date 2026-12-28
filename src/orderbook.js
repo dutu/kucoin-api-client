@@ -6,6 +6,7 @@ const baseTopics = Object.freeze({
   spot: '/market/level2:',
   futures: '/contractMarket/level2:',
 })
+const maxBufferedUpdates = 1000
 const debugOrderbook = Debug('kucoin:orderbook')
 
 function assertMarket(market) {
@@ -172,6 +173,7 @@ class OrderbookManager extends EventEmitter {
 
     if (!this.#book) {
       this.#cache.push(update)
+      if (this.#cache.length > maxBufferedUpdates) this.#cache.shift()
       return
     }
 

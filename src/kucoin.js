@@ -21,7 +21,8 @@ export class Kucoin {
 
   /**
    * Creates a KuCoin client. Credentials are optional for public operations and
-   * are checked when an authenticated REST or WebSocket operation is requested.
+   * are checked when a Spot orderbook subscription or authenticated REST or
+   * WebSocket operation is requested.
    *
    * @param {Object} [options]
    * @param {string} [options.apiKey]
@@ -71,10 +72,13 @@ export class Kucoin {
         }
         return this.futures.market.getFullOrderBook({ symbol }, signal)
       },
-      createWebSocket: (market, options) => this.newPublicWebSocket({
-        market,
-        ...options,
-      }),
+      createWebSocket: (market, options) => {
+        if (market === 'spot') this.#rest.assertAuthenticated()
+        return this.newPublicWebSocket({
+          market,
+          ...options,
+        })
+      },
     })
   }
 

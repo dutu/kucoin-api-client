@@ -20,6 +20,22 @@ describe('Package exports', function () {
     assert.equal(typeof kucoin.orderbook.unsubscribe, 'function')
   })
 
+  it('requires credentials before creating a spot orderbook WebSocket', function () {
+    const kucoin = new Kucoin()
+    let webSocketCreated = false
+    kucoin.newPublicWebSocket = () => {
+      webSocketCreated = true
+    }
+
+    assert.throws(
+      () => kucoin.orderbook.subscribe({ symbol: 'BTC-USDT' }, () => {}),
+      {
+        message: 'Authentication requires apiKey, apiSecret, apiPassphrase and apiKeyVersion',
+      },
+    )
+    assert.equal(webSocketCreated, false)
+  })
+
   it('does not expose removed compatibility properties', function () {
     const kucoin = new Kucoin()
     assert.equal('createSpotWebSocketClient' in kucoin, false)

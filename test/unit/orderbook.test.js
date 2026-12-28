@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { describe, it } from 'node:test'
 import { createOrderbookSubscriptionManager } from '../../src/orderbook.js'
-import { flushTasks } from '../helpers/websocket.js'
+import { flushTasks, waitFor } from '../helpers/websocket.js'
 
 class FakeManagedWebSocket extends EventEmitter {
   connected = false
@@ -222,6 +222,44 @@ describe('Orderbook subscriptions', function () {
     sockets[0].makeAvailable()
     await flushTasks()
     assert.equal(updates.at(-1).sequence, '30')
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
+  it('bounds updates buffered while snapshot synchronization is pending', async function () {
+    let socket
+    let snapshotRequests = 0
+    let resolveFirstSnapshot
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: (_market, _symbol, signal) => {
+        snapshotRequests += 1
+        if (snapshotRequests === 1) {
+          return new Promise((resolve) => {
+            resolveFirstSnapshot = resolve
+          })
+        }
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason))
+        })
+      },
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const callback = () => {}
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.makeAvailable()
+    await flushTasks()
+    assert.equal(snapshotRequests, 1)
+
+    for (let sequence = 11; sequence <= 2011; sequence += 1) {
+      socket.push(spotUpdate({ start: sequence, end: sequence }))
+    }
+
+    resolveFirstSnapshot(spotSnapshot(10))
+    assert.equal(await waitFor(() => snapshotRequests === 2), true)
 
     manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
   })
