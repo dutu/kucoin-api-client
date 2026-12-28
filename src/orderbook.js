@@ -120,28 +120,28 @@ class OrderbookManager extends EventEmitter {
     if (!this.#isActive) return
     this.#connectionAvailable = true
     this.#subscriptionActive = false
-    this.#snapshotController?.abort()
-    this.#snapshotController = undefined
-    this.#book = undefined
-    this.#bookSequence = undefined
-    this.emit('orderbook', undefined)
+    this.#loseSynchronization()
   }
 
   #onClose = () => {
     if (!this.#isActive) return
     this.#connectionAvailable = false
     this.#subscriptionActive = false
-    this.#snapshotController?.abort()
-    this.#snapshotController = undefined
-    this.#cache = []
-    this.#book = undefined
-    this.#bookSequence = undefined
-    this.emit('orderbook', undefined)
+    this.#loseSynchronization()
   }
 
   #onWebSocketError = () => {
     if (!this.#isActive) return
     this.#debug('snapshot or WebSocket error')
+    this.#loseSynchronization()
+  }
+
+  #loseSynchronization() {
+    this.#snapshotController?.abort()
+    this.#snapshotController = undefined
+    this.#cache = []
+    this.#book = undefined
+    this.#bookSequence = undefined
     this.emit('orderbook', undefined)
   }
 
@@ -215,10 +215,8 @@ class OrderbookManager extends EventEmitter {
 
     const result = this.#applyLiveUpdate(update)
     if (result === 'gap') {
-      this.#book = undefined
-      this.#bookSequence = undefined
+      this.#loseSynchronization()
       this.#cache = [update]
-      this.emit('orderbook', undefined)
       this.#startSnapshot()
     } else if (result?.changed) {
       this.emit('orderbook', this.#book, {

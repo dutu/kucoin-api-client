@@ -158,6 +158,92 @@ describe('Orderbook subscriptions', function () {
     manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
   })
 
+  it('clears shared orderbook state when the WebSocket reports an error', async function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const firstUpdates = []
+    const secondUpdates = []
+    const firstCallback = (book) => firstUpdates.push(book)
+    const secondCallback = (book) => secondUpdates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, firstCallback)
+    manager.subscribe({ symbol: 'BTC-USDT' }, secondCallback)
+    socket.makeAvailable()
+    socket.ack()
+    await flushTasks()
+
+    assert.equal(firstUpdates.at(-1).sequence, '10')
+    assert.equal(secondUpdates.at(-1).sequence, '10')
+
+    socket.emit('error', new Error('connection lost'))
+
+    assert.equal(firstUpdates.at(-1), undefined)
+    assert.equal(secondUpdates.at(-1), undefined)
+
+    const lateUpdates = []
+    const lateCallback = (book) => lateUpdates.push(book)
+    manager.subscribe({ symbol: 'BTC-USDT' }, lateCallback)
+    assert.deepEqual(lateUpdates, [])
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, lateCallback)
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, secondCallback)
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, firstCallback)
+  })
+
+  it('aborts an in-flight snapshot when the WebSocket reports an error', async function () {
+    let socket
+    let snapshotSignal
+    let resolveSnapshot
+    let snapshotRequests = 0
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: (_market, _symbol, signal) => {
+        snapshotRequests += 1
+        if (snapshotRequests > 1) return spotSnapshot(10)
+        snapshotSignal = signal
+        return new Promise((resolve) => {
+          resolveSnapshot = resolve
+        })
+      },
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.makeAvailable()
+    socket.ack()
+    await flushTasks()
+    assert.equal(snapshotSignal.aborted, false)
+
+    socket.push(spotUpdate({ start: 11, end: 11 }))
+    socket.emit('error', new Error('connection lost'))
+    assert.equal(snapshotSignal.aborted, true)
+    const deliveryCountAfterError = updates.length
+
+    resolveSnapshot(spotSnapshot(10))
+    await flushTasks()
+    assert.equal(updates.length, deliveryCountAfterError)
+    assert.equal(updates.at(-1), undefined)
+
+    socket.makeAvailable()
+    socket.ack()
+    await flushTasks()
+
+    assert.equal(snapshotRequests, 2)
+    assert.equal(updates.filter(Boolean).at(-1).sequence, '10')
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
   it('requires depth to be a positive integer', async function () {
     let socket
     let webSocketsCreated = 0
