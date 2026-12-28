@@ -21,6 +21,18 @@ function isObject(value) {
   return value !== null && typeof value === 'object'
 }
 
+function getPingId(data) {
+  let payload = data
+  if (typeof data === 'string') {
+    try {
+      payload = JSON.parse(data)
+    } catch {
+      return undefined
+    }
+  }
+  return isObject(payload) ? payload.id : undefined
+}
+
 function validateMarket(market) {
   if (market !== 'spot' && market !== 'futures') {
     throw new Error('market must be "spot" or "futures"')
@@ -322,6 +334,7 @@ function createManagedWebSocket(
       info?.protocolPingData !== undefined &&
       data === info.protocolPingData
     ) {
+      info.pingId = getPingId(data)
       startPongDeadline(transport, info)
     }
     return result
@@ -404,6 +417,8 @@ function createManagedWebSocket(
         ...pingOption,
         data: protocolPingData,
       }
+    } else if (isObject(pingOption)) {
+      protocolPingData = pingOption.data
     }
     info.protocolPingData = protocolPingData
     info.lastPongAt = Date.now()

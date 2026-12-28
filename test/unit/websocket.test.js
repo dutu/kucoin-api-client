@@ -383,6 +383,55 @@ describe('WebSocket transport and lifecycle', function () {
     webSocket.close()
   })
 
+  it('tracks custom ping payloads and matches their pong IDs', async function (t) {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+    const socket = createSocket(t)
+    const pingData = { id: 'custom-ping-id', type: 'ping' }
+    const webSocket = createPublicWebSocket(
+      {
+        automaticOpen: false,
+        reconnect: null,
+        ping: { interval: 20, data: pingData },
+      },
+      {
+        market: 'spot',
+        tokenProvider: async () =>
+          tokenResponse('token', { pingInterval: 100, pingTimeout: 50 }),
+        createTransport: () => socket,
+      },
+    )
+    t.after(() => webSocket.close())
+    const onPong = t.mock.fn()
+    const onTimeout = t.mock.fn()
+    webSocket.on('pong', onPong)
+    webSocket.on('timeout', onTimeout)
+
+    await connectAndOpen(webSocket, socket)
+    t.mock.timers.tick(20)
+
+    assert.equal(socket.send.mock.callCount(), 1)
+    assert.deepEqual(
+      JSON.parse(socket.send.mock.calls[0].arguments[0]),
+      pingData,
+    )
+
+    socket.message({ type: 'pong', id: 'not-this-ping' })
+    assert.equal(onPong.mock.callCount(), 0)
+    socket.message({ type: 'pong', id: pingData.id, timestamp: 1 })
+    assert.equal(onPong.mock.callCount(), 1)
+    assert.equal(onPong.mock.calls[0].arguments[0].timestamp, 1)
+
+    t.mock.timers.tick(19)
+    assert.equal(socket.terminate.mock.callCount(), 0)
+    t.mock.timers.tick(1)
+    assert.equal(socket.send.mock.callCount(), 2)
+    t.mock.timers.tick(49)
+    assert.equal(socket.terminate.mock.callCount(), 0)
+    t.mock.timers.tick(1)
+    assert.equal(onTimeout.mock.callCount(), 1)
+    assert.equal(socket.terminate.mock.callCount(), 1)
+  })
+
   it('reconnects when pongs are missing despite market traffic', async function (t) {
     t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
     const firstSocket = createSocket(t)
