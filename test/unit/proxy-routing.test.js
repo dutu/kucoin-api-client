@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import net from 'node:net'
 import http from 'node:http'
 import https from 'node:https'
-import tls from 'node:tls'
 import axios from 'axios'
+import { SocksProxyAgent } from 'socks-proxy-agent'
 import { WebSocketServer } from 'ws'
 import Kucoin from 'kucoin-api-client'
 import { createSocksAgent } from '../../src/proxy.js'
@@ -284,12 +284,15 @@ async function connectWebSocket(webSocket) {
   return available
 }
 
-// TLS verifications of the fake origin are only possible when the default CA store can be extended.
-const canTrustTestCertificate = typeof tls.setDefaultCACertificates === 'function' &&
-  typeof tls.getCACertificates === 'function'
+const originalSocksProxyConnect = SocksProxyAgent.prototype.connect
 
-if (canTrustTestCertificate) {
-  tls.setDefaultCACertificates([...tls.getCACertificates('default'), TEST_CERTIFICATE])
+function trustTestCertificate(t) {
+  t.mock.method(SocksProxyAgent.prototype, 'connect', function (request, options) {
+    return originalSocksProxyConnect.call(this, request, {
+      ...options,
+      ca: TEST_CERTIFICATE,
+    })
+  })
 }
 
 test('proxied requests are header-identical to direct requests', async (t) => {
@@ -315,7 +318,8 @@ test('proxied requests are header-identical to direct requests', async (t) => {
   assert.deepEqual(proxied.headers, direct.headers)
 })
 
-test('REST and WebSocket requests are routed through the proxy without header changes', { skip: !canTrustTestCertificate && 'requires Node.js with tls.setDefaultCACertificates (>= 22.9)' }, async (t) => {
+test('REST and WebSocket requests are routed through the proxy without header changes', async (t) => {
+  trustTestCertificate(t)
   const origin = await startFakeKucoinOrigin()
   const socks = await startSocks5Proxy(origin.port)
   t.after(async () => {
