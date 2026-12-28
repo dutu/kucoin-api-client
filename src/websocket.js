@@ -119,26 +119,32 @@ function createSubscriptionStore() {
   const topics = new Map()
 
   function add(subscription, callback) {
+    const subscriptionTopics = new Set(expandedTopics(subscription.topic))
     subscriptions.set(subscription.id, {
       subscription,
       callback,
-      topics: new Set(expandedTopics(subscription.topic)),
+      topics: subscriptionTopics,
     })
-    for (const topic of expandedTopics(subscription.topic)) {
+    for (const topic of subscriptionTopics) {
       topics.set(topic, (topics.get(topic) ?? new Set()).add(subscription.id))
     }
   }
 
   function remove(id) {
     const entry = subscriptions.get(id)
-    if (!entry) return
+    if (!entry) return []
 
+    const orphanedTopics = []
     for (const topic of entry.topics) {
       const ids = topics.get(topic)
       ids?.delete(id)
-      if (ids?.size === 0) topics.delete(topic)
+      if (ids?.size === 0) {
+        topics.delete(topic)
+        orphanedTopics.push(topic)
+      }
     }
     subscriptions.delete(id)
+    return orphanedTopics
   }
 
   function find({ id, topic }) {
@@ -282,8 +288,10 @@ function createManagedWebSocket(
     const registered = subscriptions.find(prepared)
     for (const current of registered) {
       const message = { ...current, ...prepared }
-      sendIfAvailable(message)
-      subscriptions.remove(current.id)
+      const orphanedTopics = subscriptions.remove(current.id)
+      for (const topic of orphanedTopics) {
+        sendIfAvailable({ ...message, topic })
+      }
     }
   }
 

@@ -45,6 +45,27 @@ function connectIdOf(url) {
   return new URL(url).searchParams.get('connectId')
 }
 
+async function createAvailablePublicWebSocket(t) {
+  const socket = createSocket(t)
+  let url
+  const webSocket = createPublicWebSocket(
+    { automaticOpen: false, reconnect: null },
+    {
+      market: 'spot',
+      tokenProvider: async () => tokenResponse('token'),
+      createTransport: (targetUrl) => {
+        url = targetUrl
+        return socket
+      },
+    },
+  )
+  t.after(() => webSocket.close())
+
+  await connectAndOpen(webSocket, socket)
+  socket.message({ type: 'welcome', id: connectIdOf(url) })
+  return { socket, webSocket }
+}
+
 describe('WebSocket factories', function () {
   it('opens public and authenticated factories by default', function (t) {
     const connect = t.mock.method(ForeverWebSocket.prototype, 'connect', () => {})
@@ -231,6 +252,110 @@ describe('WebSocket transport and lifecycle', function () {
       type: 'ping',
     })
     webSocket.close()
+  })
+
+  it('keeps a topic subscribed until every matching callback is removed', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const topic = '/market/ticker:BTC-USDT'
+    const firstCallback = t.mock.fn()
+    const secondCallback = t.mock.fn()
+    const firstId = webSocket.subscribe({ topic }, firstCallback)
+    const secondId = webSocket.subscribe({ topic }, secondCallback)
+    const sentAfterSubscribing = socket.send.mock.callCount()
+
+    webSocket.unsubscribe({ id: firstId })
+    assert.equal(socket.send.mock.callCount(), sentAfterSubscribing)
+
+    socket.message({
+      type: 'message',
+      topic,
+      data: { price: '1' },
+    })
+    assert.equal(firstCallback.mock.callCount(), 0)
+    assert.equal(secondCallback.mock.callCount(), 1)
+
+    webSocket.unsubscribe({ id: secondId })
+    assert.equal(socket.send.mock.callCount(), sentAfterSubscribing + 1)
+    assert.deepEqual(
+      JSON.parse(socket.send.mock.calls.at(-1).arguments[0]),
+      {
+        id: secondId,
+        response: true,
+        topic,
+        type: 'unsubscribe',
+      },
+    )
+  })
+
+  it('removes all matching local callbacks when unsubscribing by topic', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const topic = '/market/ticker:BTC-USDT'
+    const firstCallback = t.mock.fn()
+    const secondCallback = t.mock.fn()
+    webSocket.subscribe({ topic }, firstCallback)
+    webSocket.subscribe({ topic }, secondCallback)
+    const sentAfterSubscribing = socket.send.mock.callCount()
+
+    webSocket.unsubscribe({ topic })
+
+    assert.equal(socket.send.mock.callCount(), sentAfterSubscribing + 1)
+    const message = JSON.parse(
+      socket.send.mock.calls.at(-1).arguments[0],
+    )
+    assert.equal(message.type, 'unsubscribe')
+    assert.equal(message.topic, topic)
+
+    socket.message({
+      type: 'message',
+      topic,
+      data: { price: '1' },
+    })
+    assert.equal(firstCallback.mock.callCount(), 0)
+    assert.equal(secondCallback.mock.callCount(), 0)
+  })
+
+  it('unsubscribes only topics released by overlapping multi-symbol subscriptions', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const firstCallback = t.mock.fn()
+    const secondCallback = t.mock.fn()
+    const firstId = webSocket.subscribe(
+      { topic: '/market/ticker:BTC-USDT,ETH-USDT' },
+      firstCallback,
+    )
+    const secondId = webSocket.subscribe(
+      { topic: '/market/ticker:ETH-USDT,SOL-USDT' },
+      secondCallback,
+    )
+
+    webSocket.unsubscribe({ id: firstId })
+    assert.deepEqual(
+      socket.send.mock.calls
+        .map((call) => JSON.parse(call.arguments[0]))
+        .filter((message) => message.type === 'unsubscribe')
+        .map((message) => message.topic),
+      ['/market/ticker:BTC-USDT'],
+    )
+
+    socket.message({
+      type: 'message',
+      topic: '/market/ticker:ETH-USDT',
+      data: { price: '2' },
+    })
+    assert.equal(firstCallback.mock.callCount(), 0)
+    assert.equal(secondCallback.mock.callCount(), 1)
+
+    webSocket.unsubscribe({ id: secondId })
+    assert.deepEqual(
+      socket.send.mock.calls
+        .map((call) => JSON.parse(call.arguments[0]))
+        .filter((message) => message.type === 'unsubscribe')
+        .map((message) => message.topic),
+      [
+        '/market/ticker:BTC-USDT',
+        '/market/ticker:ETH-USDT',
+        '/market/ticker:SOL-USDT',
+      ],
+    )
   })
 
   it('filters KuCoin protocol pongs and emits them locally', async function (t) {
