@@ -27,15 +27,6 @@ export class MarginTradingWrapper extends RestWrapper {
       })
     },
 
-    getETFInfo: (params) => {
-      return this.makeRequest({
-        endpoint: '/api/v3/etf/info',
-        method: 'GET',
-        baseUrl: 'spot',
-        params,
-      })
-    },
-
     getMarkPriceList: (params) => {
       return this.makeRequest({
         endpoint: '/api/v3/mark-price/all-symbols',

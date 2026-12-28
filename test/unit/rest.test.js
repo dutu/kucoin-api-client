@@ -145,7 +145,6 @@ describe('REST endpoint definitions', function () {
     for (const call of [
       () => kucoin.margin.market.getCrossMarginSymbols(),
       () => kucoin.margin.market.getMarginConfig(),
-      () => kucoin.margin.market.getETFInfo(),
       () => kucoin.margin.market.getMarkPriceList(),
       () => kucoin.margin.market.getMarkPriceDetail({ symbol: 'USDT-BTC' }),
       () => kucoin.margin.market.getIsolatedMarginSymbols(),
