@@ -30,7 +30,9 @@ function getPingId(data) {
       return undefined
     }
   }
-  return isObject(payload) ? payload.id : undefined
+  if (!isObject(payload) || payload.type !== 'ping') return undefined
+  if (typeof payload.id !== 'string' || payload.id === '') return undefined
+  return payload.id
 }
 
 function validateMarket(market) {
@@ -334,8 +336,11 @@ function createManagedWebSocket(
       info?.protocolPingData !== undefined &&
       data === info.protocolPingData
     ) {
-      info.pingId = getPingId(data)
-      startPongDeadline(transport, info)
+      const pingId = getPingId(data)
+      if (pingId !== undefined) {
+        info.pingId = pingId
+        startPongDeadline(transport, info)
+      }
     }
     return result
   }

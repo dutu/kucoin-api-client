@@ -432,6 +432,53 @@ describe('WebSocket transport and lifecycle', function () {
     assert.equal(socket.terminate.mock.callCount(), 1)
   })
 
+  for (const [name, pingData] of [
+    ['plain-text payloads', 'plain-text-ping'],
+    ['JSON pings without an ID', { type: 'ping' }],
+    ['JSON payloads with a non-ping type', { id: 'custom-id', type: 'message' }],
+  ]) {
+    it(`does not arm pong deadlines for ${name}`, async function (t) {
+      t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+      const socket = createSocket(t)
+      const webSocket = createPublicWebSocket(
+        {
+          automaticOpen: false,
+          reconnect: null,
+          timeout: 1000,
+          ping: { interval: 20, data: pingData },
+        },
+        {
+          market: 'spot',
+          tokenProvider: async () =>
+            tokenResponse('token', { pingInterval: 20, pingTimeout: 50 }),
+          createTransport: () => socket,
+        },
+      )
+      t.after(() => webSocket.close())
+      const onTimeout = t.mock.fn()
+      webSocket.on('timeout', onTimeout)
+
+      await connectAndOpen(webSocket, socket)
+      t.mock.timers.tick(20)
+      assert.equal(
+        socket.send.mock.calls[0].arguments[0],
+        typeof pingData === 'string' ? pingData : JSON.stringify(pingData),
+      )
+
+      for (let elapsed = 10; elapsed <= 60; elapsed += 10) {
+        t.mock.timers.tick(10)
+        socket.message({
+          type: 'message',
+          topic: '/market/ticker:BTC-USDT',
+          data: { price: String(elapsed) },
+        })
+      }
+
+      assert.equal(onTimeout.mock.callCount(), 0)
+      assert.equal(socket.terminate.mock.callCount(), 0)
+    })
+  }
+
   it('reconnects when pongs are missing despite market traffic', async function (t) {
     t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
     const firstSocket = createSocket(t)
