@@ -254,7 +254,7 @@ export class RestClient {
       }
     }
 
-    const remaining = encodedEndpoint.match(/\{[^}]+\}/g)
+    const remaining = encodedEndpoint.match(/\{[^}]+}/g)
     if (remaining) {
       throw new Error(`Missing required path parameters: ${remaining.join(', ')}`)
     }
