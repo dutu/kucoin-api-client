@@ -457,7 +457,9 @@ export function createOrderbookSubscriptionManager({
 
   function invokeSubscriber(callback, ...args) {
     try {
-      callback(...args)
+      Promise.resolve(callback(...args)).catch(() => {
+        debugOrderbook('orderbook subscriber callback failed')
+      })
     } catch {
       debugOrderbook('orderbook subscriber callback failed')
     }

@@ -665,6 +665,44 @@ describe('Orderbook subscriptions', function () {
     assert.equal(snapshotRequests, 1)
   })
 
+  it('handles rejected async subscriber callbacks', async function (t) {
+    let socket
+    const unhandledRejections = []
+    const onUnhandledRejection = (reason) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+    t.after(() => process.off('unhandledRejection', onUnhandledRejection))
+
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const failingCallback = async () => {
+      throw new Error('async subscriber failed')
+    }
+    const updates = []
+    const books = () => updates.filter(Boolean)
+    const healthyCallback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, failingCallback)
+    manager.subscribe({ symbol: 'BTC-USDT' }, healthyCallback)
+    t.after(() => {
+      manager.unsubscribe({ symbol: 'BTC-USDT' }, failingCallback)
+      manager.unsubscribe({ symbol: 'BTC-USDT' }, healthyCallback)
+    })
+
+    socket.makeAvailable()
+    socket.ack()
+    await flushTasks()
+
+    assert.equal(books().length, 1)
+    assert.deepEqual(unhandledRejections, [])
+  })
+
   it('replays cached updates onto a snapshot and recovers from sequence gaps and reconnects', async function () {
     const sockets = []
     const snapshots = [spotSnapshot(10), spotSnapshot(20), spotSnapshot(30)]
