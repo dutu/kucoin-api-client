@@ -141,7 +141,7 @@ Connections open automatically by default. Set `automaticOpen: false` to registe
 
 After receipt of KuCoin's matching `welcome` message, the connection becomes available and stored subscriptions are sent. If the connection is replaced, the client obtains a new token and restores all local subscriptions after the next welcome message. Calling `ws.close()` stops reconnection.
 
-Use `ws.subscribe(subscription, callback)` to register a callback and return its generated subscription ID. Use `ws.unsubscribe({ id })` or `ws.unsubscribe({ topic })` to release local subscription state. The exchange is unsubscribed from each topic only after the final local subscriber using that topic is removed, including overlapping multi-symbol subscriptions. An explicitly supplied `id` is retained and must be unique among active subscriptions.
+Use `ws.subscribe(subscription, callback)` to register a callback and return its generated subscription ID. Use `ws.unsubscribe({ id })` or `ws.unsubscribe({ topic })` to release local subscription state. The exchange is unsubscribed from each topic only after the final local subscriber using that topic is removed, including overlapping multi-symbol subscriptions. An explicitly supplied `id` must be a non-empty string and unique among active subscriptions; when `id` is omitted or `undefined`, the client generates a UUID.
 
 KuCoin exchange error messages are delivered unchanged to the matching subscription callback when their `id` matches a local subscription, or to all matching callbacks when they identify a subscribed topic. Connection-level errors that cannot be matched to a subscription are emitted as local `Error` events with the exchange `code` and a sanitized message.
 

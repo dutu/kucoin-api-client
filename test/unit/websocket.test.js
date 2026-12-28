@@ -407,6 +407,84 @@ describe('WebSocket transport and lifecycle', function () {
     )
   })
 
+  it('generates missing subscription IDs and routes messages by topic', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const firstTopic = '/market/ticker:BTC-USDT'
+    const secondTopic = '/market/ticker:ETH-USDT'
+    const firstCallback = t.mock.fn()
+    const secondCallback = t.mock.fn()
+
+    const firstId = webSocket.subscribe({ topic: firstTopic }, firstCallback)
+    const secondId = webSocket.subscribe(
+      { id: undefined, topic: secondTopic },
+      secondCallback,
+    )
+    const uuidPattern =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    assert.match(firstId, uuidPattern)
+    assert.match(secondId, uuidPattern)
+    assert.notEqual(firstId, secondId)
+
+    assert.deepEqual(
+      socket.send.mock.calls.map((call) => JSON.parse(call.arguments[0])),
+      [
+        {
+          id: firstId,
+          response: true,
+          topic: firstTopic,
+          type: 'subscribe',
+        },
+        {
+          id: secondId,
+          response: true,
+          topic: secondTopic,
+          type: 'subscribe',
+        },
+      ],
+    )
+
+    socket.message({
+      type: 'message',
+      topic: '/market/ticker:SOL-USDT',
+      data: { price: '1' },
+    })
+    assert.equal(firstCallback.mock.callCount(), 0)
+    assert.equal(secondCallback.mock.callCount(), 0)
+
+    socket.message({
+      type: 'message',
+      topic: secondTopic,
+      data: { price: '2' },
+    })
+    assert.equal(firstCallback.mock.callCount(), 0)
+    assert.equal(secondCallback.mock.callCount(), 1)
+  })
+
+  it('rejects non-string and empty explicit subscription IDs', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const topic = '/market/ticker:BTC-USDT'
+    const callback = t.mock.fn()
+    const sentAfterSetup = socket.send.mock.callCount()
+
+    for (const id of ['', null, 0, false, {}, []]) {
+      assert.throws(
+        () => webSocket.subscribe({ id, topic }, callback),
+        {
+          name: 'TypeError',
+          message: 'Subscription ID must be a non-empty string',
+        },
+      )
+    }
+
+    assert.equal(socket.send.mock.callCount(), sentAfterSetup)
+    socket.message({
+      type: 'message',
+      topic,
+      data: { price: '1' },
+    })
+    assert.equal(callback.mock.callCount(), 0)
+  })
+
   it('removes all matching local callbacks when unsubscribing by topic', async function (t) {
     const { socket, webSocket } = await createAvailablePublicWebSocket(t)
     const topic = '/market/ticker:BTC-USDT'

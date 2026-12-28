@@ -284,6 +284,10 @@ function createManagedWebSocket(
       type: 'subscribe',
       ...(subscription ?? {}),
     }
+    if (prepared.id === undefined) prepared.id = randomUUID()
+    if (typeof prepared.id !== 'string' || prepared.id === '') {
+      throw new TypeError('Subscription ID must be a non-empty string')
+    }
     if (prepared.type !== 'subscribe') {
       throw new Error(
         `subscription.type ${prepared.type} is not supported. Should be "subscribe" or undefined`,
