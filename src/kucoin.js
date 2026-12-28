@@ -32,16 +32,26 @@ export class Kucoin {
    * @param {(info: Object) => void} [options.onApiCallRateInfo]
    * @param {number} [options.restTimeout=5000] - Axios timeout in milliseconds
    * @param {string} [options.socksProxyUri] - SOCKS proxy URI with host and port
+   * @throws {Error} If a defined legacy second argument is supplied; pass
+   * `socksProxyUri` in the first options object instead.
    */
-  constructor({
-    apiKey = '',
-    apiSecret = '',
-    apiPassphrase = '',
-    apiKeyVersion = '',
-    onApiCallRateInfo,
-    restTimeout = defaultRestTimeout,
-    socksProxyUri,
-  } = {}) {
+  constructor(options = {}, legacyOptions) {
+    if (legacyOptions !== undefined) {
+      throw new Error(
+        'Passing a second constructor argument is no longer supported in v1. Move socksProxyUri into the first options object: new Kucoin({ socksProxyUri }).',
+      )
+    }
+
+    const {
+      apiKey = '',
+      apiSecret = '',
+      apiPassphrase = '',
+      apiKeyVersion = '',
+      onApiCallRateInfo,
+      restTimeout = defaultRestTimeout,
+      socksProxyUri,
+    } = options
+
     this.#agent = socksProxyUri === undefined
       ? undefined
       : createSocksAgent(socksProxyUri)

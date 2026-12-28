@@ -8,6 +8,21 @@ import {
 } from '../../src/proxy.js'
 
 describe('SOCKS proxy configuration', function () {
+  it('rejects the legacy second constructor argument instead of ignoring its proxy', function () {
+    const proxyUri = 'socks5h://proxy-user:secret-password@127.0.0.1:1080'
+
+    assert.throws(
+      () => new Kucoin({}, { socksProxyUri: proxyUri }),
+      (error) => {
+        assert.match(error.message, /second constructor argument/)
+        assert.match(error.message, /new Kucoin\(\{ socksProxyUri \}\)/)
+        assert.ok(!error.message.includes(proxyUri))
+        assert.ok(!error.message.includes('secret-password'))
+        return true
+      },
+    )
+  })
+
   it('fails closed for every invalid socksProxyUri value', function () {
     const invalidValues = [
       ['an empty string', ''],

@@ -90,6 +90,20 @@ function safeCode(value, credentials, proxyUri) {
   return safeErrorProperty(value, credentials, proxyUri)
 }
 
+function getResponseHeader(response, name) {
+  const headers = response?.headers
+  const value = headers?.get?.(name)
+  return value ?? headers?.[name]
+}
+
+function getRateLimitInfo(response) {
+  return {
+    limit: getResponseHeader(response, 'gw-ratelimit-limit'),
+    remaining: getResponseHeader(response, 'gw-ratelimit-remaining'),
+    reset: getResponseHeader(response, 'gw-ratelimit-reset'),
+  }
+}
+
 function requestFailureCategory(error) {
   return typeof error?.status === 'number' ? 'HTTP error' : 'transport error'
 }
@@ -112,6 +126,7 @@ export function createRequestError(failure, method, path, credentials, proxyUri)
   const data = response?.data
   const responseCode = safeCode(data?.code, credentials, proxyUri)
   const responseMessage = safeErrorProperty(data?.msg ?? data?.message, credentials, proxyUri)
+  const rateLimitInfo = getRateLimitInfo(response)
   const detail = status === 401 || status === 403
     ? undefined
     : responseMessage ?? safeErrorProperty(failure?.message, credentials, proxyUri)
@@ -140,7 +155,12 @@ export function createRequestError(failure, method, path, credentials, proxyUri)
     status,
     statusText,
     retryAfter: safeErrorProperty(
-      response?.headers?.get?.('retry-after'),
+      getResponseHeader(response, 'retry-after'),
+      credentials,
+      proxyUri,
+    ),
+    rateLimitReset: safeErrorProperty(
+      rateLimitInfo.reset,
       credentials,
       proxyUri,
     ),
@@ -153,6 +173,7 @@ function createExchangeError(response, credentials, method, path, proxyUri) {
   const data = response.data
   const code = safeCode(data?.code, credentials, proxyUri) ?? 'KuCoin request failed'
   const detail = safeErrorProperty(data?.msg ?? data?.message, credentials, proxyUri)
+  const rateLimitInfo = getRateLimitInfo(response)
   const message = maskProxySecrets(
     [code, detail].filter((value) => value !== undefined && value !== '').join(': '),
     proxyUri,
@@ -163,7 +184,12 @@ function createExchangeError(response, credentials, method, path, proxyUri) {
     status: response.status,
     statusText: safeErrorProperty(response.statusText, credentials, proxyUri),
     retryAfter: safeErrorProperty(
-      response.headers?.get?.('retry-after'),
+      getResponseHeader(response, 'retry-after'),
+      credentials,
+      proxyUri,
+    ),
+    rateLimitReset: safeErrorProperty(
+      rateLimitInfo.reset,
       credentials,
       proxyUri,
     ),
@@ -235,6 +261,24 @@ export class RestClient {
 
   #credentials() {
     return [this.#apiKey, this.#apiSecret, this.#apiPassphrase]
+  }
+
+  #reportApiCallRateInfo(response, requestMethod, safePath) {
+    if (!this.#onApiCallRateInfo) return
+
+    try {
+      Promise.resolve(
+        this.#onApiCallRateInfo(getRateLimitInfo(response)),
+      ).catch(() => {
+        debugRest(
+          '%s %s rate-limit observer failed',
+          requestMethod,
+          safePath,
+        )
+      })
+    } catch {
+      debugRest('%s %s rate-limit observer failed', requestMethod, safePath)
+    }
   }
 
   #prepareEndpoint(endpoint, params) {
@@ -354,6 +398,13 @@ export class RestClient {
         [...credentials, signature, body],
         this.#socksProxyUri,
       )
+      if (error.response) {
+        this.#reportApiCallRateInfo(
+          error.response,
+          requestMethod,
+          safePath,
+        )
+      }
       debugRest(
         '%s %s failed (%s)',
         requestMethod,
@@ -363,6 +414,7 @@ export class RestClient {
       throw requestError
     }
 
+    this.#reportApiCallRateInfo(response, requestMethod, safePath)
     if (response.data?.code !== '200000') {
       const exchangeError = createExchangeError(
         response,
@@ -375,19 +427,6 @@ export class RestClient {
       throw exchangeError
     }
 
-    try {
-      Promise.resolve(
-        this.#onApiCallRateInfo?.({
-          limit: response.headers?.['gw-ratelimit-limit'],
-          remaining: response.headers?.['gw-ratelimit-remaining'],
-          reset: response.headers?.['gw-ratelimit-reset'],
-        }),
-      ).catch(() => {
-        debugRest('%s %s rate-limit observer failed', requestMethod, safePath)
-      })
-    } catch {
-      debugRest('%s %s rate-limit observer failed', requestMethod, safePath)
-    }
     debugRest('%s %s completed (%s)', requestMethod, safePath, response.status)
     return response.data
   }

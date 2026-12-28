@@ -50,7 +50,7 @@ Grant only the permissions required by the application. Never commit or log API 
 | `apiSecret` | KuCoin API secret | None |
 | `apiPassphrase` | Passphrase specified when creating the API key | None |
 | `apiKeyVersion` | API key version shown in KuCoin API management | None |
-| `onApiCallRateInfo` | Callback receiving `limit`, `remaining` and `reset` response values | None |
+| `onApiCallRateInfo` | Callback receiving `limit`, `remaining` and `reset` response-header values, including for failed HTTP responses | None |
 | `restTimeout` | Axios timeout for REST requests, in milliseconds | `5000` |
 | `socksProxyUri` | SOCKS proxy URI for all REST and WebSocket traffic | Direct connection |
 
@@ -84,9 +84,9 @@ REST methods preserve KuCoin's response envelope and are grouped on the client:
 
 Pass endpoint parameters in one object using the names from the [KuCoin API documentation](https://www.kucoin.com/docs-new). Public methods can be called without credentials. Authenticated methods send the configured API key version and sign KuCoin's unencoded logical URL (the path and query string before URL encoding) and the exact transmitted JSON body when one is sent, while transmitting URL-encoded path and query values.
 
-The client does not enforce rate limits or retry REST requests. Handle request frequency and retries in the application. A transport failure can occur after KuCoin has accepted a state-changing request, so verify the result before retrying.
+The client does not enforce rate limits or retry REST requests. Handle request frequency and retries in the application. `onApiCallRateInfo` receives KuCoin's rate-limit headers for HTTP responses, including 429 responses. A transport failure can occur after KuCoin has accepted a state-changing request, so verify the result before retrying.
 
-REST and exchange failures reject with a standard JavaScript `Error`. When available, the error includes `code`, `status`, `statusText`, `retryAfter`, `method`, and `path`. Redirects are not followed, and HTTP 401/403 response details are omitted to reduce credential exposure.
+REST and exchange failures reject with a standard JavaScript `Error`. When available, the error includes `code`, `status`, `statusText`, `retryAfter`, `rateLimitReset`, `method`, and `path`. `rateLimitReset` preserves KuCoin's `gw-ratelimit-reset` countdown in milliseconds. Redirects are not followed, and HTTP 401/403 response details are omitted to reduce credential exposure.
 
 ## WebSocket API
 
@@ -141,11 +141,11 @@ Connections open automatically by default. Set `automaticOpen: false` to registe
 
 After receipt of KuCoin's matching `welcome` message, the connection becomes available and stored subscriptions are sent. If the connection is replaced, the client obtains a new token and restores all local subscriptions after the next welcome message. Calling `ws.close()` stops reconnection.
 
-Use `ws.subscribe(subscription, callback)` to register a callback and return its generated subscription ID. Use `ws.unsubscribe({ id })` or `ws.unsubscribe({ topic })` to release local subscription state. The exchange is unsubscribed from each topic only after the final local subscriber using that topic is removed, including overlapping multi-symbol subscriptions. An explicitly supplied `id` must be a non-empty string and unique among active subscriptions; when `id` is omitted or `undefined`, the client generates a UUID.
+Use `ws.subscribe(subscription, callback)` to register a callback and return its generated subscription ID. Use `ws.unsubscribe({ id })` or `ws.unsubscribe({ topic })` to release local subscription state. The exchange is unsubscribed from each topic only after the final local subscriber using that topic is removed, including overlapping multi-symbol subscriptions. An explicitly supplied `id` must be a non-empty string and unique among active subscriptions; when `id` is omitted or `undefined`, the client generates a UUID. Exceptions and rejected promises from subscriber callbacks are isolated and do not interrupt message dispatch or delivery to other subscribers.
 
 KuCoin exchange error messages are delivered unchanged to the matching subscription callback when their `id` matches a local subscription, or to all matching callbacks when they identify a subscribed topic. Connection-level errors that cannot be matched to a subscription are emitted as local `Error` events with the exchange `code` and a sanitized message.
 
-By default, heartbeat interval and heartbeat timeout come from the token response and are refreshed for every connection. An explicit `ping` or `timeout` option overrides that default.
+By default, the heartbeat interval, pong deadline and general inactivity timeout come from the token response and are refreshed for every connection. Each KuCoin protocol ping starts a separate deadline equal to the advertised `pingTimeout`; a matching pong clears it, while other traffic does not. Missing pongs terminate the connection and use the normal reconnect policy. An explicit `ping` option customizes or disables the protocol heartbeat, while an explicit `timeout` customizes the general inactivity timeout.
 
 ## Orderbook management
 
@@ -204,7 +204,7 @@ Invalid proxy configuration throws during construction without including the sup
 Version 1 is a breaking release with no v0 compatibility layer.
 
 * **Runtime and packaging:** Node.js 22.13.0+, native ESM and npm.
-* **Constructor:** Pass credentials and settings in one options object: `new Kucoin({ apiKey, apiSecret, apiPassphrase, apiKeyVersion, socksProxyUri })`.
+* **Constructor:** Pass credentials and settings in one options object: `new Kucoin({ apiKey, apiSecret, apiPassphrase, apiKeyVersion, socksProxyUri })`. Passing the legacy second constructor argument throws a migration error before a client is created.
 * **WebSockets:** Replace `createSpotWebSocketClient()` and `createFuturesWebSocketClient()` with `newPublicWebSocket({ market })` or `newAuthenticatedWebSocket({ market })`.
 * **Logging:** Replace the custom `logger` option with `DEBUG=kucoin:*`.
 * **Orderbook:** The `orderbook` grouping is retained and now supports multiple independent subscribers and omitted depth without truncating updates.

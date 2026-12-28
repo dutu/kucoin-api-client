@@ -300,6 +300,76 @@ describe('Authenticated REST', function () {
     assert.deepEqual(calls, [{ limit: '100', remaining: '99', reset: '500' }])
   })
 
+  it('preserves the rate-limit reset countdown and reports it on HTTP 429', async function () {
+    const calls = []
+    adapter.mock.mockImplementation(async (config) => {
+      throw new AxiosError(
+        'Request failed with status code 429',
+        'ERR_BAD_REQUEST',
+        config,
+        undefined,
+        {
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: {
+            'gw-ratelimit-limit': '100',
+            'gw-ratelimit-remaining': '0',
+            'gw-ratelimit-reset': '1500',
+          },
+          data: { code: '429000', msg: 'Too many requests' },
+        },
+      )
+    })
+    const kucoin = new Kucoin({
+      onApiCallRateInfo: (info) => calls.push(info),
+    })
+
+    await assert.rejects(
+      kucoin.spot.market.getAllSymbols(),
+      (error) => {
+        assert.equal(error.status, 429)
+        assert.equal(error.rateLimitReset, '1500')
+        return true
+      },
+    )
+    assert.deepEqual(calls, [
+      { limit: '100', remaining: '0', reset: '1500' },
+    ])
+    assert.equal(adapter.mock.callCount(), 1)
+  })
+
+  it('does not let a rate-limit observer replace an HTTP error', async function () {
+    adapter.mock.mockImplementation(async (config) => {
+      throw new AxiosError(
+        'Request failed with status code 429',
+        'ERR_BAD_REQUEST',
+        config,
+        undefined,
+        {
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: { 'gw-ratelimit-reset': '1500' },
+          data: { code: '429000', msg: 'Too many requests' },
+        },
+      )
+    })
+    const kucoin = new Kucoin({
+      onApiCallRateInfo: () => {
+        throw new Error('observer failed')
+      },
+    })
+
+    await assert.rejects(
+      kucoin.spot.market.getAllSymbols(),
+      (error) => {
+        assert.equal(error.status, 429)
+        assert.equal(error.rateLimitReset, '1500')
+        assert.ok(!error.message.includes('observer failed'))
+        return true
+      },
+    )
+  })
+
   it('does not reject a successful request when the rate-limit observer throws', async function (t) {
     adapter.mock.mockImplementation(async () => ({
       status: 200,

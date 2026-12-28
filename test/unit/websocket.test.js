@@ -279,6 +279,53 @@ describe('WebSocket transport and lifecycle', function () {
     )
   })
 
+  it('isolates synchronous subscriber callback errors from other subscribers', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const topic = '/market/ticker:BTC-USDT'
+    const failingCallback = () => {
+      throw new Error('subscriber failed')
+    }
+    const healthyCallback = t.mock.fn()
+
+    webSocket.subscribe({ topic }, failingCallback)
+    webSocket.subscribe({ topic }, healthyCallback)
+    socket.message({
+      type: 'message',
+      topic,
+      data: { price: '1' },
+    })
+
+    assert.equal(healthyCallback.mock.callCount(), 1)
+  })
+
+  it('handles rejected async subscriber callbacks', async function (t) {
+    const unhandledRejections = []
+    const onUnhandledRejection = (reason) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+    t.after(() => process.off('unhandledRejection', onUnhandledRejection))
+
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const topic = '/market/ticker:BTC-USDT'
+    const failingCallback = async () => {
+      throw new Error('async subscriber failed')
+    }
+    const healthyCallback = t.mock.fn()
+
+    webSocket.subscribe({ topic }, failingCallback)
+    webSocket.subscribe({ topic }, healthyCallback)
+    socket.message({
+      type: 'message',
+      topic,
+      data: { price: '1' },
+    })
+    await flushTasks()
+
+    assert.equal(healthyCallback.mock.callCount(), 1)
+    assert.deepEqual(unhandledRejections, [])
+  })
+
   it('emits sanitized local errors for connection-level exchange errors', async function (t) {
     const { socket, webSocket } = await createAvailablePublicWebSocket(t)
     const onError = t.mock.fn()
@@ -330,7 +377,65 @@ describe('WebSocket transport and lifecycle', function () {
       id: connectIdOf(url),
       type: 'ping',
     })
+    socket.message({ type: 'pong', id: connectIdOf(url) })
+    t.mock.timers.tick(50)
+    assert.equal(socket.terminate.mock.callCount(), 0)
     webSocket.close()
+  })
+
+  it('reconnects when pongs are missing despite market traffic', async function (t) {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+    const firstSocket = createSocket(t)
+    const secondSocket = createSocket(t)
+    const sockets = [firstSocket, secondSocket]
+    const urls = []
+    const createTransport = t.mock.fn((targetUrl) => {
+      urls.push(targetUrl)
+      return sockets.shift()
+    })
+    const webSocket = createPublicWebSocket(
+      {
+        automaticOpen: false,
+        reconnect: { initialDelay: 10, maxDelay: 10, randomizeDelay: false },
+      },
+      {
+        market: 'spot',
+        tokenProvider: async () =>
+          tokenResponse('token', { pingInterval: 20, pingTimeout: 70 }),
+        createTransport,
+      },
+    )
+    t.after(() => webSocket.close())
+    const onTimeout = t.mock.fn()
+    webSocket.on('timeout', onTimeout)
+
+    await connectAndOpen(webSocket, firstSocket)
+    const connectId = connectIdOf(urls[0])
+    firstSocket.message({ type: 'welcome', id: connectId })
+
+    for (let elapsed = 10; elapsed <= 80; elapsed += 10) {
+      t.mock.timers.tick(10)
+      firstSocket.message({
+        type: 'message',
+        topic: '/market/ticker:BTC-USDT',
+        data: { price: String(elapsed) },
+      })
+    }
+    firstSocket.message({ type: 'pong', id: 'not-this-connection' })
+
+    assert.equal(firstSocket.send.mock.callCount(), 4)
+    assert.equal(firstSocket.terminate.mock.callCount(), 0)
+    t.mock.timers.tick(9)
+    assert.equal(firstSocket.terminate.mock.callCount(), 0)
+    t.mock.timers.tick(1)
+
+    assert.equal(onTimeout.mock.callCount(), 1)
+    assert.equal(firstSocket.terminate.mock.callCount(), 1)
+
+    await flushTasks()
+    t.mock.timers.tick(10)
+    await flushTasks()
+    assert.equal(createTransport.mock.callCount(), 2)
   })
 
   it('keeps a topic subscribed until every matching callback is removed', async function (t) {

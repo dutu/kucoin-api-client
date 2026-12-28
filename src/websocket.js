@@ -136,9 +136,19 @@ function createExchangeError(message) {
   )
 }
 
-function createSubscriptionStore() {
+function createSubscriptionStore(debug) {
   const subscriptions = new Map()
   const topics = new Map()
+
+  function invokeCallback(callback, message) {
+    try {
+      Promise.resolve(callback(message)).catch(() => {
+        debug('subscriber callback failed')
+      })
+    } catch {
+      debug('subscriber callback failed')
+    }
+  }
 
   function add(subscription, callback) {
     if (subscriptions.has(subscription.id)) {
@@ -191,14 +201,15 @@ function createSubscriptionStore() {
   function distribute(message) {
     const byId = subscriptions.get(message.id)
     if (byId) {
-      byId.callback(message)
+      invokeCallback(byId.callback, message)
       return true
     }
 
     const ids = topics.get(message.topic)
     if (!ids) return false
     for (const id of ids) {
-      subscriptions.get(id)?.callback(message)
+      const entry = subscriptions.get(id)
+      if (entry) invokeCallback(entry.callback, message)
     }
     return true
   }
@@ -233,7 +244,7 @@ function createManagedWebSocket(
   } = prepareOptions(options)
   const debug = authenticated ? debugAuthenticated : debugPublic
   const connectionInfo = new WeakMap()
-  const subscriptions = createSubscriptionStore()
+  const subscriptions = createSubscriptionStore(debug)
   let available = false
 
   const effectiveTransportOptions = {
@@ -268,6 +279,53 @@ function createManagedWebSocket(
       return transport
     },
   })
+
+  function clearPongDeadline(info) {
+    if (info.pongDeadline === undefined) return
+    clearTimeout(info.pongDeadline)
+    info.pongDeadline = undefined
+  }
+
+  function startPongDeadline(transport, info) {
+    if (info.pongDeadline !== undefined) return
+
+    info.pongDeadline = setTimeout(() => {
+      info.pongDeadline = undefined
+      if (
+        webSocket.ws !== transport ||
+        transport.readyState !== WebSocket.OPEN
+      ) {
+        return
+      }
+
+      debug('pong timeout')
+      try {
+        webSocket.emit('timeout', info.lastPongAt)
+      } finally {
+        if (
+          webSocket.ws === transport &&
+          transport.readyState === WebSocket.OPEN
+        ) {
+          transport.terminate()
+        }
+      }
+    }, info.pingTimeout)
+    info.pongDeadline.unref?.()
+  }
+
+  const send = webSocket.send.bind(webSocket)
+  webSocket.send = (data) => {
+    const transport = webSocket.ws
+    const info = transport ? connectionInfo.get(transport) : undefined
+    const result = send(data)
+    if (
+      info?.protocolPingData !== undefined &&
+      data === info.protocolPingData
+    ) {
+      startPongDeadline(transport, info)
+    }
+    return result
+  }
 
   function sendIfAvailable(subscription) {
     if (available) webSocket.send(subscription)
@@ -333,17 +391,22 @@ function createManagedWebSocket(
     if (!info) return
 
     const updates = {}
+    let protocolPingData
     if (!hasExplicitPing) {
+      protocolPingData = { id: info.pingId, type: 'ping' }
       updates.ping = {
         interval: info.pingInterval,
-        data: { id: info.pingId, type: 'ping' },
+        data: protocolPingData,
       }
     } else if (isObject(pingOption) && pingOption.data === undefined) {
+      protocolPingData = { id: info.pingId, type: 'ping' }
       updates.ping = {
         ...pingOption,
-        data: { id: info.pingId, type: 'ping' },
+        data: protocolPingData,
       }
     }
+    info.protocolPingData = protocolPingData
+    info.lastPongAt = Date.now()
     if (!hasExplicitTimeout) {
       updates.timeout = info.pingInterval + info.pingTimeout
     }
@@ -352,6 +415,9 @@ function createManagedWebSocket(
 
   webSocket.on('close', () => {
     available = false
+    const transport = webSocket.ws
+    const info = transport ? connectionInfo.get(transport) : undefined
+    if (info) clearPongDeadline(info)
   })
 
   webSocket.on('message', (data) => {
@@ -375,7 +441,9 @@ function createManagedWebSocket(
       return
     }
 
-    if (message?.type === 'pong' && message.id === info?.pingId) {
+    if (message?.type === 'pong' && info && message.id === info.pingId) {
+      clearPongDeadline(info)
+      info.lastPongAt = Date.now()
       debug('pong')
       webSocket.emit('pong', message)
       return
