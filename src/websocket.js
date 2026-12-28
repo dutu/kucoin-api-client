@@ -1,0 +1,398 @@
+import { randomUUID } from 'node:crypto'
+import Debug from 'debug'
+import { ForeverWebSocket } from 'forever-websocket'
+import WebSocket from 'ws'
+
+const defaultEndpoints = Object.freeze({
+  spot: 'wss://ws-api-spot.kucoin.com/',
+  futures: 'wss://ws-api-futures.kucoin.com/',
+})
+const ignoredConnectionOptions = [
+  'agent',
+  'createWebSocket',
+  'createConnection',
+  'followRedirects',
+]
+
+const debugPublic = Debug('kucoin:ws:pub')
+const debugAuthenticated = Debug('kucoin:ws:auth')
+
+function isObject(value) {
+  return value !== null && typeof value === 'object'
+}
+
+function validateMarket(market) {
+  if (market !== 'spot' && market !== 'futures') {
+    throw new Error('market must be "spot" or "futures"')
+  }
+}
+
+function logLifecycle(webSocket, debug) {
+  if (!debug.enabled) return
+  for (const event of [
+    'open',
+    'close',
+    'connectTimeout',
+    'timeout',
+    'reconnected',
+    'delay',
+  ]) {
+    webSocket.on(event, () => debug(event))
+  }
+}
+
+function prepareOptions(options) {
+  const prepared = { ...options }
+  for (const name of ignoredConnectionOptions) delete prepared[name]
+
+  const {
+    automaticOpen,
+    reconnect,
+    timeout,
+    connectTimeout,
+    ping,
+    ...transportOptions
+  } = prepared
+
+  const foreverOptions = { automaticOpen: false }
+  if (reconnect !== undefined) foreverOptions.reconnect = reconnect
+  if (timeout !== undefined) foreverOptions.timeout = timeout
+  if (connectTimeout !== undefined) foreverOptions.connectTimeout = connectTimeout
+  if (ping !== undefined) foreverOptions.ping = ping
+
+  return {
+    shouldOpen: automaticOpen !== false,
+    foreverOptions,
+    transportOptions,
+    hasExplicitPing: ping !== undefined,
+    hasExplicitTimeout: timeout !== undefined,
+    pingOption: ping,
+  }
+}
+
+function getTokenDetails(response) {
+  const data = response?.data
+  const token = data?.token
+  const server = data?.instanceServers?.[0]
+  if (typeof token !== 'string' || token === '') {
+    throw new Error('KuCoin WebSocket token response did not include a token')
+  }
+  if (
+    !isObject(server) ||
+    typeof server.endpoint !== 'string' ||
+    server.endpoint.trim() === ''
+  ) {
+    throw new Error('KuCoin WebSocket token response did not include an instance server')
+  }
+
+  const pingInterval = Number(server.pingInterval)
+  const pingTimeout = Number(server.pingTimeout)
+  if (
+    !Number.isFinite(pingInterval) ||
+    pingInterval <= 0 ||
+    !Number.isFinite(pingTimeout) ||
+    pingTimeout <= 0
+  ) {
+    throw new Error('KuCoin WebSocket token response did not include heartbeat settings')
+  }
+
+  return {
+    token,
+    endpoint: server.endpoint,
+    pingInterval,
+    pingTimeout,
+  }
+}
+
+function expandedTopics(topic) {
+  const separator = topic.lastIndexOf(':')
+  if (separator === -1) return [topic]
+
+  const base = topic.slice(0, separator + 1)
+  const identifiers = topic.slice(separator + 1).split(',')
+  if (identifiers.length === 1) return [topic]
+  return identifiers.map((identifier) => base + identifier)
+}
+
+function createSubscriptionStore() {
+  const subscriptions = new Map()
+  const topics = new Map()
+
+  function add(subscription, callback) {
+    subscriptions.set(subscription.id, {
+      subscription,
+      callback,
+      topics: new Set(expandedTopics(subscription.topic)),
+    })
+    for (const topic of expandedTopics(subscription.topic)) {
+      topics.set(topic, (topics.get(topic) ?? new Set()).add(subscription.id))
+    }
+  }
+
+  function remove(id) {
+    const entry = subscriptions.get(id)
+    if (!entry) return
+
+    for (const topic of entry.topics) {
+      const ids = topics.get(topic)
+      ids?.delete(id)
+      if (ids?.size === 0) topics.delete(topic)
+    }
+    subscriptions.delete(id)
+  }
+
+  function find({ id, topic }) {
+    if (id !== undefined) {
+      const entry = subscriptions.get(id)
+      if (!entry) return []
+      if (topic !== undefined && entry.subscription.topic !== topic) return []
+      return [entry.subscription]
+    }
+    if (topic !== undefined) {
+      return [...subscriptions.values()]
+        .filter((entry) => entry.subscription.topic === topic)
+        .map((entry) => entry.subscription)
+    }
+    return []
+  }
+
+  function distribute(message) {
+    const byId = subscriptions.get(message.id)
+    if (byId) {
+      byId.callback(message)
+      return
+    }
+
+    const ids = topics.get(message.topic)
+    if (!ids) return
+    for (const id of ids) {
+      subscriptions.get(id)?.callback(message)
+    }
+  }
+
+  return {
+    add,
+    remove,
+    find,
+    distribute,
+    values: () => [...subscriptions.values()].map((entry) => entry.subscription),
+  }
+}
+
+function createManagedWebSocket(
+  options,
+  {
+    market,
+    authenticated,
+    tokenProvider,
+    agent,
+    createTransport = (url, socketOptions) => new WebSocket(url, socketOptions),
+  },
+) {
+  validateMarket(market)
+  const {
+    shouldOpen,
+    foreverOptions,
+    transportOptions,
+    hasExplicitPing,
+    hasExplicitTimeout,
+    pingOption,
+  } = prepareOptions(options)
+  const debug = authenticated ? debugAuthenticated : debugPublic
+  const connectionInfo = new WeakMap()
+  const subscriptions = createSubscriptionStore()
+  let available = false
+
+  const effectiveTransportOptions = {
+    ...transportOptions,
+    ...(agent ? { agent } : {}),
+  }
+
+  const webSocket = new ForeverWebSocket(defaultEndpoints[market], {
+    ...foreverOptions,
+    createWebSocket: async () => {
+      const info = getTokenDetails(await tokenProvider())
+      const connectId = randomUUID()
+      let url
+      try {
+        url = new URL(info.endpoint)
+      } catch {
+        throw new Error('KuCoin WebSocket instance server endpoint is invalid')
+      }
+      url.searchParams.set('token', info.token)
+      url.searchParams.set('connectId', connectId)
+
+      const transport = createTransport(
+        url.toString(),
+        effectiveTransportOptions,
+      )
+      connectionInfo.set(transport, {
+        connectId,
+        pingId: connectId,
+        pingInterval: info.pingInterval,
+        pingTimeout: info.pingTimeout,
+      })
+      return transport
+    },
+  })
+
+  function sendIfAvailable(subscription) {
+    if (available) webSocket.send(subscription)
+  }
+
+  webSocket.subscribe = (subscription, callback) => {
+    if (typeof callback !== 'function') {
+      throw new TypeError('A subscription callback function is required')
+    }
+
+    const prepared = {
+      id: randomUUID(),
+      response: true,
+      type: 'subscribe',
+      ...(subscription ?? {}),
+    }
+    if (prepared.type !== 'subscribe') {
+      throw new Error(
+        `subscription.type ${prepared.type} is not supported. Should be "subscribe" or undefined`,
+      )
+    }
+    if (!prepared.topic) {
+      throw new Error('A subscription topic is required')
+    }
+
+    subscriptions.add(prepared, callback)
+    sendIfAvailable(prepared)
+    return prepared.id
+  }
+
+  webSocket.unsubscribe = (subscription) => {
+    const prepared = {
+      type: 'unsubscribe',
+      ...(subscription ?? {}),
+    }
+    if (prepared.type !== 'unsubscribe') {
+      throw new Error(
+        `subscription.type ${prepared.type} is not supported. Should be "unsubscribe" or undefined`,
+      )
+    }
+    if (prepared.id === undefined && !prepared.topic) {
+      throw new Error('A topic is required when id is not provided.')
+    }
+
+    const registered = subscriptions.find(prepared)
+    for (const current of registered) {
+      const message = { ...current, ...prepared }
+      sendIfAvailable(message)
+      subscriptions.remove(current.id)
+    }
+  }
+
+  webSocket.on('open', () => {
+    available = false
+    const transport = webSocket.ws
+    const info = transport ? connectionInfo.get(transport) : undefined
+    if (!info) return
+
+    const updates = {}
+    if (!hasExplicitPing) {
+      updates.ping = {
+        interval: info.pingInterval,
+        data: { id: info.pingId, type: 'ping' },
+      }
+    } else if (isObject(pingOption) && pingOption.data === undefined) {
+      updates.ping = {
+        ...pingOption,
+        data: { id: info.pingId, type: 'ping' },
+      }
+    }
+    if (!hasExplicitTimeout) {
+      updates.timeout = info.pingInterval + info.pingTimeout
+    }
+    if (Object.keys(updates).length > 0) webSocket.updateOptions(updates)
+  })
+
+  webSocket.on('close', () => {
+    available = false
+  })
+
+  webSocket.on('message', (data) => {
+    let message
+    try {
+      message = JSON.parse(data.toString())
+    } catch {
+      debug('invalid message')
+      return
+    }
+
+    const transport = webSocket.ws
+    const info = transport ? connectionInfo.get(transport) : undefined
+
+    if (message?.type === 'welcome') {
+      if (message.id === info?.connectId) {
+        available = true
+        debug('available')
+        webSocket.emit('available', message)
+      }
+      return
+    }
+
+    if (message?.type === 'pong' && message.id === info?.pingId) {
+      debug('pong')
+      webSocket.emit('pong', message)
+      return
+    }
+
+    if (message?.type === 'error') {
+      debug('exchange error')
+      return
+    }
+
+    subscriptions.distribute(message)
+  })
+
+  webSocket.on('available', () => {
+    for (const subscription of subscriptions.values()) webSocket.send(subscription)
+  })
+
+  logLifecycle(webSocket, debug)
+
+  if (shouldOpen) void webSocket.connect()
+  return webSocket
+}
+
+/**
+ * Creates a public Classic Spot or Futures WebSocket.
+ *
+ * @param {Object} [options]
+ * @param {Object} config
+ * @param {'spot'|'futures'} config.market
+ * @param {() => Promise<Object>} config.tokenProvider
+ * @param {Object} [config.agent]
+ * @param {(url: string, options: Object) => WebSocket} [config.createTransport]
+ * @returns {ForeverWebSocket}
+ */
+export function createPublicWebSocket(options = {}, config) {
+  return createManagedWebSocket(options, {
+    ...config,
+    authenticated: false,
+  })
+}
+
+/**
+ * Creates an authenticated Classic Spot or Futures WebSocket. A fresh token is
+ * requested for every connection attempt.
+ *
+ * @param {Object} [options]
+ * @param {Object} config
+ * @param {'spot'|'futures'} config.market
+ * @param {() => Promise<Object>} config.tokenProvider
+ * @param {Object} [config.agent]
+ * @param {(url: string, options: Object) => WebSocket} [config.createTransport]
+ * @returns {ForeverWebSocket}
+ */
+export function createAuthenticatedWebSocket(options = {}, config) {
+  return createManagedWebSocket(options, {
+    ...config,
+    authenticated: true,
+  })
+}

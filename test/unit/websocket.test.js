@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { stripVTControlCharacters } from 'node:util'
+import Debug from 'debug'
+import { ForeverWebSocket } from 'forever-websocket'
+import Kucoin from 'kucoin-api-client'
+import {
+  createAuthenticatedWebSocket,
+  createPublicWebSocket,
+} from '../../src/websocket.js'
+import {
+  connectAndOpen,
+  createSocket,
+  flushTasks,
+  waitFor,
+} from '../helpers/websocket.js'
+
+const credentials = {
+  apiKey: 'test-api-key',
+  apiSecret: 'test-api-secret',
+  apiPassphrase: 'test-api-passphrase',
+  apiKeyVersion: '3',
+}
+
+function tokenResponse(token, overrides = {}) {
+  return {
+    code: '200000',
+    data: {
+      token,
+      instanceServers: [
+        {
+          endpoint: 'wss://ws.example.test/connect',
+          encrypt: true,
+          protocol: 'websocket',
+          pingInterval: 10000,
+          pingTimeout: 10000,
+          ...overrides,
+        },
+      ],
+    },
+  }
+}
+
+function connectIdOf(url) {
+  return new URL(url).searchParams.get('connectId')
+}
+
+describe('WebSocket factories', function () {
+  it('opens public and authenticated factories by default', function (t) {
+    const connect = t.mock.method(ForeverWebSocket.prototype, 'connect', () => {})
+    const kucoin = new Kucoin(credentials)
+    const publicWebSocket = kucoin.newPublicWebSocket()
+    const authenticatedWebSocket = kucoin.newAuthenticatedWebSocket()
+
+    assert.equal(connect.mock.callCount(), 2)
+    assert.equal(publicWebSocket.url, 'wss://ws-api-spot.kucoin.com/')
+    assert.equal(
+      authenticatedWebSocket.url,
+      'wss://ws-api-spot.kucoin.com/',
+    )
+    publicWebSocket.close()
+    authenticatedWebSocket.close()
+  })
+
+  it('supports spot and futures markets and rejects unknown markets', function (t) {
+    t.mock.method(ForeverWebSocket.prototype, 'connect', () => {})
+    const kucoin = new Kucoin()
+
+    assert.equal(
+      kucoin.newPublicWebSocket({ market: 'futures' }).url,
+      'wss://ws-api-futures.kucoin.com/',
+    )
+    assert.throws(
+      () => kucoin.newPublicWebSocket({ market: 'margin' }),
+      /market must be "spot" or "futures"/,
+    )
+  })
+
+  it('requires complete credentials only for authenticated WebSockets', function () {
+    for (const options of [
+      {},
+      { apiKey: 'key' },
+      { ...credentials, apiPassphrase: '' },
+    ]) {
+      const kucoin = new Kucoin(options)
+      assert.throws(
+        () => kucoin.newAuthenticatedWebSocket({ automaticOpen: false }),
+        {
+          message:
+            'Authentication requires apiKey, apiSecret, apiPassphrase and apiKeyVersion',
+        },
+      )
+      const publicWebSocket = kucoin.newPublicWebSocket({
+        automaticOpen: false,
+        reconnect: null,
+      })
+      publicWebSocket.close()
+    }
+  })
+})
+
+describe('WebSocket transport and lifecycle', function () {
+  it('fixes token-controlled routing and ignores transport overrides', async function (t) {
+    const socket = createSocket(t)
+    const sharedAgent = {}
+    const transport = t.mock.fn(() => socket)
+    const ignored = t.mock.fn()
+    const webSocket = createPublicWebSocket(
+      {
+        automaticOpen: false,
+        reconnect: null,
+        handshakeTimeout: 2500,
+        agent: { suspicious: true },
+        createWebSocket: ignored,
+        createConnection: ignored,
+        followRedirects: true,
+      },
+      {
+        market: 'spot',
+        tokenProvider: async () => tokenResponse('sensitive-token'),
+        agent: sharedAgent,
+        createTransport: transport,
+      },
+    )
+    t.after(() => webSocket.close())
+
+    await webSocket.connect()
+
+    assert.equal(ignored.mock.callCount(), 0)
+    const [url, options] = transport.mock.calls[0].arguments
+    assert.equal(new URL(url).searchParams.get('token'), 'sensitive-token')
+    assert.deepEqual(options, {
+      handshakeTimeout: 2500,
+      agent: sharedAgent,
+    })
+  })
+
+  it('waits for welcome, flushes subscriptions and restores them after reconnect', async function (t) {
+    const first = createSocket(t)
+    const second = createSocket(t)
+    const sockets = [first, second]
+    const urls = []
+    let tokensRequested = 0
+    const callback = t.mock.fn()
+    const webSocket = createPublicWebSocket(
+      {
+        automaticOpen: false,
+        reconnect: { initialDelay: 1, maxDelay: 1, randomizeDelay: false },
+      },
+      {
+        market: 'spot',
+        tokenProvider: async () => tokenResponse(`token-${tokensRequested++}`),
+        createTransport: (url) => {
+          urls.push(url)
+          return sockets.shift()
+        },
+      },
+    )
+    t.after(() => webSocket.close())
+
+    const subscriptionId = webSocket.subscribe(
+      { topic: '/market/ticker:BTC-USDT', response: true },
+      callback,
+    )
+    assert.equal(first.send.mock.callCount(), 0)
+
+    await webSocket.connect()
+    first.open()
+    first.message({ type: 'welcome', id: 'not-this-connection' })
+    assert.equal(first.send.mock.callCount(), 0)
+
+    const firstConnectId = connectIdOf(urls[0])
+    first.message({ type: 'welcome', id: firstConnectId })
+    assert.equal(first.send.mock.callCount(), 1)
+    assert.deepEqual(JSON.parse(first.send.mock.calls[0].arguments[0]), {
+      id: subscriptionId,
+      response: true,
+      topic: '/market/ticker:BTC-USDT',
+      type: 'subscribe',
+    })
+
+    first.message({
+      type: 'message',
+      id: subscriptionId,
+      topic: '/market/ticker:BTC-USDT',
+      data: { price: '1' },
+    })
+    assert.equal(callback.mock.callCount(), 1)
+
+    first.message({ type: 'error', id: firstConnectId, msg: 'ignored' })
+    assert.equal(callback.mock.callCount(), 1)
+
+    first.close()
+    assert.ok(await waitFor(() => urls.length === 2))
+    assert.equal(tokensRequested, 2)
+    assert.equal(new URL(urls[0]).searchParams.get('token'), 'token-0')
+    assert.equal(new URL(urls[1]).searchParams.get('token'), 'token-1')
+    assert.notEqual(connectIdOf(urls[0]), connectIdOf(urls[1]))
+
+    second.open()
+    assert.equal(second.send.mock.callCount(), 0)
+    second.message({ type: 'welcome', id: connectIdOf(urls[1]) })
+    assert.equal(second.send.mock.callCount(), 1)
+    assert.equal(JSON.parse(second.send.mock.calls[0].arguments[0]).id, subscriptionId)
+  })
+
+  it('uses heartbeat settings returned for each connection', async function (t) {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+    const socket = createSocket(t)
+    let url
+    const webSocket = createPublicWebSocket(
+      { automaticOpen: false, reconnect: null },
+      {
+        market: 'futures',
+        tokenProvider: async () =>
+          tokenResponse('token', { pingInterval: 100, pingTimeout: 50 }),
+        createTransport: (targetUrl) => {
+          url = targetUrl
+          return socket
+        },
+      },
+    )
+
+    await connectAndOpen(webSocket, socket)
+    t.mock.timers.tick(99)
+    assert.equal(socket.send.mock.callCount(), 0)
+    t.mock.timers.tick(1)
+    assert.equal(socket.send.mock.callCount(), 1)
+    assert.deepEqual(JSON.parse(socket.send.mock.calls[0].arguments[0]), {
+      id: connectIdOf(url),
+      type: 'ping',
+    })
+    webSocket.close()
+  })
+
+  it('filters KuCoin protocol pongs and emits them locally', async function (t) {
+    const socket = createSocket(t)
+    let url
+    const webSocket = createPublicWebSocket(
+      { automaticOpen: false, reconnect: null },
+      {
+        market: 'spot',
+        tokenProvider: async () => tokenResponse('token'),
+        createTransport: (targetUrl) => {
+          url = targetUrl
+          return socket
+        },
+      },
+    )
+    t.after(() => webSocket.close())
+    const pong = t.mock.fn()
+    webSocket.on('pong', pong)
+
+    await connectAndOpen(webSocket, socket)
+    const connectId = connectIdOf(url)
+    socket.message({ type: 'welcome', id: connectId })
+    socket.message({ type: 'pong', id: connectId, timestamp: 1 })
+
+    assert.equal(pong.mock.callCount(), 1)
+    assert.equal(pong.mock.calls[0].arguments[0].timestamp, 1)
+  })
+
+  it('propagates token-request failures and does not create a transport', async function (t) {
+    const createTransport = t.mock.fn()
+    const webSocket = createAuthenticatedWebSocket(
+      { automaticOpen: false, reconnect: null },
+      {
+        market: 'spot',
+        tokenProvider: async () => {
+          throw new Error('token request failed')
+        },
+        createTransport,
+      },
+    )
+    const onError = t.mock.fn()
+    webSocket.on('error', onError)
+
+    await webSocket.connect()
+    assert.equal(createTransport.mock.callCount(), 0)
+    assert.equal(onError.mock.callCount(), 1)
+    assert.equal(onError.mock.calls[0].arguments[0].message, 'token request failed')
+  })
+
+  it('does not log tokens, query parameters, credentials or messages', async function (t) {
+    const previousNamespaces = Debug.disable()
+    t.after(() => Debug.enable(previousNamespaces))
+    Debug.enable('kucoin:ws:*')
+    const log = t.mock.method(Debug, 'log', () => {})
+    const socket = createSocket(t)
+    let url
+    const webSocket = createAuthenticatedWebSocket(
+      { automaticOpen: false, reconnect: null },
+      {
+        market: 'spot',
+        tokenProvider: async () => tokenResponse('sensitive-token'),
+        createTransport: (targetUrl) => {
+          url = targetUrl
+          return socket
+        },
+      },
+    )
+    t.after(() => webSocket.close())
+
+    await connectAndOpen(webSocket, socket)
+    const connectId = connectIdOf(url)
+    socket.message({ type: 'welcome', id: connectId })
+    webSocket.subscribe(
+      { topic: '/account/balance' },
+      () => {},
+    )
+    socket.message({ type: 'pong', id: connectId })
+    socket.close()
+    await flushTasks()
+
+    const messages = log.mock.calls
+      .map((call) => stripVTControlCharacters(call.arguments.join(' ')))
+      .join('\n')
+    assert.match(messages, /kucoin:ws:auth open/)
+    assert.match(messages, /kucoin:ws:auth available/)
+    assert.doesNotMatch(
+      messages,
+      /sensitive-token|connectId|token=|api-key|balance|subscribe/,
+    )
+  })
+})

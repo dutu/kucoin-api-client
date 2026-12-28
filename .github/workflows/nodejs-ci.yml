@@ -1,0 +1,60 @@
+name: Tests
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [22.x, 24.x, 26.x]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Install dependencies
+        run: npm ci
+      - name: Run offline unit tests
+        run: npm test
+
+  packed-install:
+    name: Packed installation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+      - name: Pack, install and import package
+        run: |
+          package_dir="$RUNNER_TEMP/kucoin-api-client-package"
+          consumer_dir="$RUNNER_TEMP/kucoin-api-client-consumer"
+          mkdir -p "$package_dir" "$consumer_dir"
+          tarball="$(npm pack --silent --pack-destination "$package_dir")"
+          cd "$consumer_dir"
+          npm init --yes >/dev/null
+          npm install --no-audit --no-fund "$package_dir/$tarball"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import KucoinDefault, { Kucoin } from 'kucoin-api-client'
+
+          assert.equal(KucoinDefault, Kucoin)
+          assert.equal(typeof new Kucoin().spot.market.getServerTime, 'function')
+          assert.equal(typeof new Kucoin().newPublicWebSocket, 'function')
+          assert.throws(() => new Kucoin().newAuthenticatedWebSocket())
+          JS
+          node <<'JS'
+          const assert = require('node:assert/strict')
+          const packageExports = require('kucoin-api-client')
+
+          assert.equal(packageExports.default, packageExports.Kucoin)
+          assert.equal(typeof packageExports.Kucoin, 'function')
+          JS

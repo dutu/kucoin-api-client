@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { describe, it } from 'node:test'
+import { createOrderbookSubscriptionManager } from '../../src/orderbook.js'
+import { flushTasks } from '../helpers/websocket.js'
+
+class FakeManagedWebSocket extends EventEmitter {
+  connected = false
+  closed = false
+  subscription
+  callback
+  unsubscribeMessage
+
+  connect() {
+    this.connected = true
+  }
+
+  subscribe(subscription, callback) {
+    this.subscription = subscription
+    this.callback = callback
+  }
+
+  unsubscribe(subscription) {
+    this.unsubscribeMessage = subscription
+  }
+
+  close() {
+    this.closed = true
+  }
+
+  makeAvailable() {
+    this.emit('available', { type: 'welcome' })
+  }
+
+  push(message) {
+    this.callback(message)
+  }
+}
+
+function spotSnapshot(sequence, overrides = {}) {
+  return {
+    data: {
+      sequence: String(sequence),
+      time: 10,
+      asks: [
+        ['100', '1'],
+        ['101', '2'],
+        ['102', '3'],
+        ['103', '4'],
+      ],
+      bids: [
+        ['90', '5'],
+        ['89', '6'],
+      ],
+      ...overrides,
+    },
+  }
+}
+
+function spotUpdate({ start, end, asks = [], bids = [], time = 20 }) {
+  return {
+    type: 'message',
+    subject: 'trade.l2update',
+    data: {
+      sequenceStart: start,
+      sequenceEnd: end,
+      time,
+      changes: { asks, bids },
+    },
+  }
+}
+
+describe('Orderbook subscriptions', function () {
+  it('shares one feed, supports multiple subscribers and handles omitted depth', async function () {
+    const sockets = []
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: (market, options) => {
+        const socket = new FakeManagedWebSocket()
+        sockets.push({ socket, market, options })
+        return socket
+      },
+    })
+    const full = () => {}
+    const depthTwoA = () => {}
+    const depthTwoB = () => {}
+    const fullUpdates = []
+    const depthAUpdates = []
+    const depthBUpdates = []
+
+    const fullCallback = (book, params) => {
+      full(book, params)
+      fullUpdates.push([book, params])
+    }
+    const depthCallbackA = (book) => {
+      depthTwoA(book)
+      depthAUpdates.push(book)
+    }
+    const depthCallbackB = (book) => {
+      depthTwoB(book)
+      depthBUpdates.push(book)
+    }
+    manager.subscribe({ symbol: 'BTC-USDT' }, fullCallback)
+    manager.subscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallbackA)
+    manager.subscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallbackB)
+
+    assert.equal(sockets.length, 1)
+    assert.deepEqual(sockets[0].options, { automaticOpen: false })
+    assert.equal(sockets[0].market, 'spot')
+    assert.equal(sockets[0].socket.subscription.topic, '/market/level2:BTC-USDT')
+
+    sockets[0].socket.makeAvailable()
+    await flushTasks()
+
+    const fullBooks = () => fullUpdates.map(([book]) => book).filter(Boolean)
+    const depthABooks = () => depthAUpdates.filter(Boolean)
+    const depthBBooks = () => depthBUpdates.filter(Boolean)
+    assert.equal(fullBooks().length, 1)
+    assert.equal(fullBooks()[0].asks.length, 4)
+    assert.deepEqual(depthABooks()[0].asks, [
+      ['100', '1'],
+      ['101', '2'],
+    ])
+    assert.deepEqual(depthBBooks()[0].bids, [
+      ['90', '5'],
+      ['89', '6'],
+    ])
+
+    sockets[0].socket.push(
+      spotUpdate({
+        start: 10,
+        end: 12,
+        asks: [
+          ['101', '0', '11'],
+          ['99', '7', '12'],
+          ['102', '9', '10'],
+        ],
+        bids: [['90', '8', '11']],
+      }),
+    )
+
+    assert.equal(fullBooks().length, 2)
+    assert.equal(fullBooks()[1].sequence, 12)
+    assert.deepEqual(fullBooks()[1].asks, [
+      ['99', '7'],
+      ['100', '1'],
+      ['102', '3'],
+      ['103', '4'],
+    ])
+    assert.deepEqual(depthABooks().at(-1).asks, [
+      ['99', '7'],
+      ['100', '1'],
+    ])
+    assert.deepEqual(depthBBooks().at(-1).bids, [
+      ['90', '8'],
+      ['89', '6'],
+    ])
+
+    const fullCountBeforeDuplicate = fullBooks().length
+    sockets[0].socket.push(spotUpdate({ start: 11, end: 12, asks: [['99', '0', '12']] }))
+    assert.equal(fullBooks().length, fullCountBeforeDuplicate)
+
+    sockets[0].socket.push(
+      spotUpdate({ start: 12, end: 13, asks: [['103', '9', '13']] }),
+    )
+    assert.equal(fullBooks().length, fullCountBeforeDuplicate + 1)
+    assert.equal(depthABooks().length, 2, 'outside-depth updates should be filtered')
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, fullCallback)
+    assert.equal(sockets[0].socket.closed, false)
+    manager.unsubscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallbackA)
+    assert.equal(sockets[0].socket.closed, false)
+    manager.unsubscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallbackB)
+
+    assert.equal(sockets[0].socket.closed, true)
+    assert.equal(
+      sockets[0].socket.unsubscribeMessage.topic,
+      '/market/level2:BTC-USDT',
+    )
+  })
+
+  it('replays cached updates onto a snapshot and recovers from sequence gaps and reconnects', async function () {
+    const sockets = []
+    const snapshots = [spotSnapshot(10), spotSnapshot(20), spotSnapshot(30)]
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => snapshots.shift(),
+      createWebSocket: () => {
+        const socket = new FakeManagedWebSocket()
+        sockets.push(socket)
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    sockets[0].push(
+      spotUpdate({
+        start: 10,
+        end: 12,
+        asks: [
+          ['101', '0', '11'],
+          ['99', '7', '12'],
+        ],
+      }),
+    )
+    sockets[0].makeAvailable()
+    await flushTasks()
+
+    const books = () => updates.filter(Boolean)
+    assert.equal(books().length, 1)
+    assert.equal(books()[0].sequence, 12)
+    assert.equal(books()[0].asks[0][0], '99')
+
+    sockets[0].push(spotUpdate({ start: 14, end: 14, asks: [['98', '1', '14']] }))
+    await flushTasks()
+
+    assert.equal(books().at(-1).sequence, '20')
+    assert.equal(updates.some((book) => book === undefined), true)
+
+    sockets[0].emit('close', 1006, Buffer.alloc(0))
+    sockets[0].makeAvailable()
+    await flushTasks()
+    assert.equal(updates.at(-1).sequence, '30')
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
+  it('ignores stale snapshot responses after reconnect', async function () {
+    const sockets = []
+    const resolvers = []
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: () => new Promise((resolve) => resolvers.push(resolve)),
+      createWebSocket: () => {
+        const socket = new FakeManagedWebSocket()
+        sockets.push(socket)
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    sockets[0].makeAvailable()
+    await flushTasks()
+    assert.equal(resolvers.length, 1)
+
+    sockets[0].emit('close', 1006, Buffer.alloc(0))
+    sockets[0].makeAvailable()
+    await flushTasks()
+    assert.equal(resolvers.length, 2)
+
+    resolvers[1](spotSnapshot(20))
+    await flushTasks()
+    assert.equal(updates.at(-1).sequence, '20')
+
+    resolvers[0](spotSnapshot(10))
+    await flushTasks()
+    assert.equal(updates.at(-1).sequence, '20')
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
+  it('synchronizes and updates futures orderbooks', async function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => ({
+        data: {
+          sequence: 16,
+          asks: [
+            ['3988.60', '47'],
+            ['3988.61', '32'],
+          ],
+          bids: [
+            ['3988.51', '56'],
+            ['3988.50', '15'],
+          ],
+        },
+      }),
+      createWebSocket: (market) => {
+        assert.equal(market, 'futures')
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'XBTUSDTM', market: 'futures' }, callback)
+    assert.equal(
+      socket.subscription.topic,
+      '/contractMarket/level2:XBTUSDTM',
+    )
+    socket.makeAvailable()
+    await flushTasks()
+
+    socket.push({
+      type: 'message',
+      subject: 'level2',
+      data: {
+        sequence: 17,
+        change: '3988.50,buy,44',
+        timestamp: 100,
+      },
+    })
+    socket.push({
+      type: 'message',
+      subject: 'level2',
+      data: {
+        sequence: 18,
+        change: '3988.61,sell,0',
+        timestamp: 101,
+      },
+    })
+
+    assert.equal(updates.at(-1).sequence, 18)
+    assert.equal(updates.at(-1).bids[1][1], '44')
+    assert.deepEqual(updates.at(-1).asks, [['3988.60', '47']])
+
+    manager.unsubscribe({ symbol: 'XBTUSDTM', market: 'futures' }, callback)
+    assert.equal(socket.closed, true)
+  })
+
+  it('aborts an in-flight snapshot when the final subscriber is removed', async function () {
+    let socket
+    let snapshotSignal
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: (_market, _symbol, signal) => {
+        snapshotSignal = signal
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason))
+        })
+      },
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const callback = () => {}
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.makeAvailable()
+    await flushTasks()
+    assert.ok(snapshotSignal)
+    assert.equal(snapshotSignal.aborted, false)
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+    assert.equal(snapshotSignal.aborted, true)
+    assert.equal(socket.closed, true)
+  })
+})
