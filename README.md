@@ -143,6 +143,8 @@ After receipt of KuCoin's matching `welcome` message, the connection becomes ava
 
 Use `ws.subscribe(subscription, callback)` to register a callback and return its generated subscription ID. Use `ws.unsubscribe({ id })` or `ws.unsubscribe({ topic })` to release local subscription state. The exchange is unsubscribed from each topic only after the final local subscriber using that topic is removed, including overlapping multi-symbol subscriptions. An explicitly supplied `id` is retained.
 
+KuCoin exchange error messages are delivered unchanged to the matching subscription callback when their `id` matches a local subscription, or to all matching callbacks when they identify a subscribed topic. Connection-level errors that cannot be matched to a subscription are emitted as local `Error` events with the exchange `code` and a sanitized message.
+
 By default, heartbeat interval and heartbeat timeout come from the token response and are refreshed for every connection. An explicit `ping` or `timeout` option overrides that default.
 
 ## Orderbook management

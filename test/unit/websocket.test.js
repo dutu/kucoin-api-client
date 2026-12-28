@@ -163,6 +163,7 @@ describe('WebSocket transport and lifecycle', function () {
     const urls = []
     let tokensRequested = 0
     const callback = t.mock.fn()
+    const onError = t.mock.fn()
     const webSocket = createPublicWebSocket(
       {
         automaticOpen: false,
@@ -178,6 +179,7 @@ describe('WebSocket transport and lifecycle', function () {
       },
     )
     t.after(() => webSocket.close())
+    webSocket.on('error', onError)
 
     const subscriptionId = webSocket.subscribe(
       { topic: '/market/ticker:BTC-USDT', response: true },
@@ -210,6 +212,8 @@ describe('WebSocket transport and lifecycle', function () {
 
     first.message({ type: 'error', id: firstConnectId, msg: 'ignored' })
     assert.equal(callback.mock.callCount(), 1)
+    assert.equal(onError.mock.callCount(), 1)
+    assert.ok(onError.mock.calls[0].arguments[0] instanceof Error)
 
     first.close()
     assert.ok(await waitFor(() => urls.length === 2))
@@ -223,6 +227,81 @@ describe('WebSocket transport and lifecycle', function () {
     second.message({ type: 'welcome', id: connectIdOf(urls[1]) })
     assert.equal(second.send.mock.callCount(), 1)
     assert.equal(JSON.parse(second.send.mock.calls[0].arguments[0]).id, subscriptionId)
+  })
+
+  it('routes subscription errors to their callbacks', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const error = {
+      id: 'subscription-id',
+      type: 'error',
+      code: 404,
+      data: 'topic does not exist',
+    }
+    const callback = t.mock.fn()
+    const onError = t.mock.fn()
+    webSocket.on('error', onError)
+
+    webSocket.subscribe(
+      { id: error.id, topic: '/market/invalid-topic' },
+      callback,
+    )
+    socket.message(error)
+
+    assert.equal(onError.mock.callCount(), 0)
+    assert.equal(callback.mock.callCount(), 1)
+    assert.deepEqual(callback.mock.calls[0].arguments[0], error)
+  })
+
+  it('routes topic-scoped errors to every matching callback', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const topic = '/market/ticker:BTC-USDT,ETH-USDT'
+    const error = {
+      type: 'error',
+      topic: '/market/ticker:ETH-USDT',
+      code: 429,
+      data: 'subscription limit exceeded',
+    }
+    const firstCallback = t.mock.fn()
+    const secondCallback = t.mock.fn()
+    const onError = t.mock.fn()
+    webSocket.on('error', onError)
+
+    webSocket.subscribe({ topic }, firstCallback)
+    webSocket.subscribe({ topic }, secondCallback)
+    socket.message(error)
+
+    assert.equal(onError.mock.callCount(), 0)
+    assert.deepEqual(
+      [firstCallback, secondCallback].map((callback) =>
+        callback.mock.calls[0].arguments[0],
+      ),
+      [error, error],
+    )
+  })
+
+  it('emits sanitized local errors for connection-level exchange errors', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const onError = t.mock.fn()
+    webSocket.on('error', onError)
+
+    socket.message({
+      id: 'connection-id',
+      type: 'error',
+      code: 401,
+      data: 'authentication required\ncredential details',
+      token: 'do-not-expose',
+    })
+
+    assert.equal(onError.mock.callCount(), 1)
+    const [error] = onError.mock.calls[0].arguments
+    assert.ok(error instanceof Error)
+    assert.equal(error.code, 401)
+    assert.equal(
+      error.message,
+      'KuCoin WebSocket exchange error: 401: authentication required credential details',
+    )
+    assert.ok(!error.message.includes('connection-id'))
+    assert.ok(!('token' in error))
   })
 
   it('uses heartbeat settings returned for each connection', async function (t) {

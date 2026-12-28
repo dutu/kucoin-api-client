@@ -114,6 +114,28 @@ function expandedTopics(topic) {
   return identifiers.map((identifier) => base + identifier)
 }
 
+function createExchangeError(message) {
+  const code =
+    typeof message.code === 'string' || typeof message.code === 'number'
+      ? message.code
+      : undefined
+  const detail = typeof message.data === 'string'
+    ? message.data.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 500)
+    : undefined
+  const description = [code, detail]
+    .filter((value) => value !== undefined && value !== '')
+    .join(': ')
+
+  return Object.assign(
+    new Error(
+      description === ''
+        ? 'KuCoin WebSocket exchange error'
+        : `KuCoin WebSocket exchange error: ${description}`,
+    ),
+    { code },
+  )
+}
+
 function createSubscriptionStore() {
   const subscriptions = new Map()
   const topics = new Map()
@@ -166,14 +188,15 @@ function createSubscriptionStore() {
     const byId = subscriptions.get(message.id)
     if (byId) {
       byId.callback(message)
-      return
+      return true
     }
 
     const ids = topics.get(message.topic)
-    if (!ids) return
+    if (!ids) return false
     for (const id of ids) {
       subscriptions.get(id)?.callback(message)
     }
+    return true
   }
 
   return {
@@ -351,7 +374,10 @@ function createManagedWebSocket(
     }
 
     if (message?.type === 'error') {
-      debug('exchange error')
+      if (!subscriptions.distribute(message)) {
+        debug('exchange error')
+        webSocket.emit('error', createExchangeError(message))
+      }
       return
     }
 
