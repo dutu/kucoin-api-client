@@ -133,6 +133,7 @@ class OrderbookManager extends EventEmitter {
   #onWebSocketError = () => {
     if (!this.#isActive) return
     this.#debug('snapshot or WebSocket error')
+    this.#subscriptionActive = false
     this.#loseSynchronization()
   }
 

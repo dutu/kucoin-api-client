@@ -193,6 +193,51 @@ describe('Orderbook subscriptions', function () {
     manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
   })
 
+  it('resynchronizes after an exchange error when a valid update arrives', async function () {
+    let socket
+    let snapshotRequests = 0
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => {
+        snapshotRequests += 1
+        return spotSnapshot(10)
+      },
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.makeAvailable()
+    socket.ack()
+    await flushTasks()
+    assert.equal(snapshotRequests, 1)
+    assert.equal(updates.at(-1).sequence, '10')
+
+    socket.push({
+      type: 'error',
+      code: 404,
+      data: 'topic does not exist',
+    })
+    assert.equal(snapshotRequests, 1)
+    assert.equal(updates.at(-1), undefined)
+
+    socket.push(spotUpdate({ start: 11, end: 11, asks: [['103', '0', '11']] }))
+    await flushTasks()
+
+    assert.equal(snapshotRequests, 2)
+    assert.equal(updates.at(-1).sequence, 11)
+    assert.deepEqual(updates.at(-1).asks, [
+      ['100', '1'],
+      ['101', '2'],
+      ['102', '3'],
+    ])
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
   it('clears shared orderbook state when the WebSocket reports an error', async function () {
     let socket
     const manager = createOrderbookSubscriptionManager({
