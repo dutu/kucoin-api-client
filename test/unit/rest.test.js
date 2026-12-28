@@ -332,6 +332,40 @@ describe('Authenticated REST', function () {
     assert.match(messages, /rate-limit observer failed GET \/api\/v2\/symbols/)
     assert.doesNotMatch(messages, /Error: observer failed/)
   })
+
+  it('does not leave a rejected async rate-limit observer unhandled', async function (t) {
+    adapter.mock.mockImplementation(async () => ({
+      status: 200,
+      statusText: 'OK',
+      headers: {
+        'gw-ratelimit-limit': '100',
+        'gw-ratelimit-remaining': '99',
+        'gw-ratelimit-reset': '500',
+      },
+      data: { code: '200000', data: [] },
+    }))
+    const previousNamespaces = Debug.disable()
+    t.after(() => Debug.enable(previousNamespaces))
+    Debug.enable('kucoin:rest')
+    const log = t.mock.method(Debug, 'log', () => {})
+    const kucoin = new Kucoin({
+      onApiCallRateInfo: async () => {
+        throw new Error('observer failed')
+      },
+    })
+
+    assert.deepEqual(await kucoin.spot.market.getAllSymbols(), {
+      code: '200000',
+      data: [],
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const messages = log.mock.calls
+      .map((call) => stripVTControlCharacters(call.arguments.join(' ')))
+      .join('\n')
+    assert.match(messages, /rate-limit observer failed GET \/api\/v2\/symbols/)
+    assert.doesNotMatch(messages, /Error: observer failed/)
+  })
 })
 
 describe('REST errors', function () {

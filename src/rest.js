@@ -376,10 +376,14 @@ export class RestClient {
     }
 
     try {
-      this.#onApiCallRateInfo?.({
-        limit: response.headers?.['gw-ratelimit-limit'],
-        remaining: response.headers?.['gw-ratelimit-remaining'],
-        reset: response.headers?.['gw-ratelimit-reset'],
+      Promise.resolve(
+        this.#onApiCallRateInfo?.({
+          limit: response.headers?.['gw-ratelimit-limit'],
+          remaining: response.headers?.['gw-ratelimit-remaining'],
+          reset: response.headers?.['gw-ratelimit-reset'],
+        }),
+      ).catch(() => {
+        debugRest('%s %s rate-limit observer failed', requestMethod, safePath)
       })
     } catch {
       debugRest('%s %s rate-limit observer failed', requestMethod, safePath)
