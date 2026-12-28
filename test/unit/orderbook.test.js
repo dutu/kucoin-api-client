@@ -382,6 +382,53 @@ describe('Orderbook subscriptions', function () {
     manager.unsubscribe({ symbol: 'BTC-USDT' }, fullCallback)
   })
 
+  it('isolates subscriber callback errors from synchronization and delivery', async function (t) {
+    let socket
+    let snapshotRequests = 0
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => {
+        snapshotRequests += 1
+        return spotSnapshot(10)
+      },
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const failingCallback = () => {
+      throw new Error('subscriber failed')
+    }
+    const updates = []
+    const books = () => updates.filter(Boolean)
+    const healthyCallback = (book) => updates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, failingCallback)
+    manager.subscribe({ symbol: 'BTC-USDT' }, healthyCallback)
+    t.after(() => {
+      manager.unsubscribe({ symbol: 'BTC-USDT' }, failingCallback)
+      manager.unsubscribe({ symbol: 'BTC-USDT' }, healthyCallback)
+    })
+
+    socket.makeAvailable()
+    socket.ack()
+    await flushTasks()
+
+    assert.equal(snapshotRequests, 1)
+    assert.equal(books().length, 1)
+    assert.equal(books()[0].sequence, '10')
+    assert.equal(
+      await waitFor(() => snapshotRequests > 1, 100),
+      false,
+      'callback errors should not start another snapshot request',
+    )
+
+    socket.push(spotUpdate({ start: 10, end: 11, asks: [['103', '0', '11']] }))
+
+    assert.equal(books().length, 2)
+    assert.equal(Number(books()[1].sequence), 11)
+    assert.equal(snapshotRequests, 1)
+  })
+
   it('replays cached updates onto a snapshot and recovers from sequence gaps and reconnects', async function () {
     const sockets = []
     const snapshots = [spotSnapshot(10), spotSnapshot(20), spotSnapshot(30)]

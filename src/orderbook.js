@@ -441,22 +441,30 @@ export function createOrderbookSubscriptionManager({
   const managers = new Map()
   const registrations = new Map()
 
+  function invokeSubscriber(callback, ...args) {
+    try {
+      callback(...args)
+    } catch {
+      debugOrderbook('orderbook subscriber callback failed')
+    }
+  }
+
   function sendToSubscriber(
     { callback, depth },
     orderbook,
     params,
   ) {
     if (!orderbook) {
-      callback(orderbook)
+      invokeSubscriber(callback, orderbook)
       return
     }
     if (depth === undefined) {
-      callback(cloneSnapshot(orderbook))
+      invokeSubscriber(callback, cloneSnapshot(orderbook))
       return
     }
     if (!params?.initial && params?.minModifiedIndex >= Number(depth)) return
 
-    callback(cloneSnapshotAtDepth(orderbook, depth))
+    invokeSubscriber(callback, cloneSnapshotAtDepth(orderbook, depth))
   }
 
   function subscribe({ symbol, market = 'spot', depth }, callback) {
