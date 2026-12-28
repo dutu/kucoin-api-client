@@ -20,7 +20,7 @@ function copyLevels(levels, depth) {
   const selectedLevels = depth === undefined ? levels : levels.slice(0, depth)
   return selectedLevels
     .filter((level) => Array.isArray(level) && level.length >= 2)
-    .map(([price, size]) => [price, size])
+    .map(([price, size]) => [String(price), String(size)])
 }
 
 function numeric(value) {
@@ -273,12 +273,14 @@ class OrderbookManager extends EventEmitter {
     const side = change.side
     const price = Number(change.price)
     if (!Number.isFinite(price) || (side !== 'asks' && side !== 'bids')) return undefined
+    const normalizedPrice = String(change.price)
+    const normalizedSize = String(change.size)
     this.#book[side] ??= []
     const levels = this.#book[side]
 
     if (price === 0) return undefined
 
-    if (Number(change.size) === 0) {
+    if (Number(normalizedSize) === 0) {
       const index = levels.findIndex((entry) => Number(entry[0]) === price)
       if (index === -1) return undefined
       levels.splice(index, 1)
@@ -291,15 +293,15 @@ class OrderbookManager extends EventEmitter {
     })
 
     if (index === -1) {
-      levels.push([change.price, change.size])
+      levels.push([normalizedPrice, normalizedSize])
       return levels.length - 1
     }
     if (Number(levels[index][0]) === price) {
-      levels[index][1] = change.size
+      levels[index][1] = normalizedSize
       return index
     }
 
-    levels.splice(index, 0, [change.price, change.size])
+    levels.splice(index, 0, [normalizedPrice, normalizedSize])
     return index
   }
 

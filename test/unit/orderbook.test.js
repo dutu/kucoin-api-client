@@ -553,20 +553,21 @@ describe('Orderbook subscriptions', function () {
 
   it('synchronizes and updates futures orderbooks', async function () {
     let socket
+    const snapshot = {
+      data: {
+        sequence: 16,
+        asks: [
+          [3988.6, 47],
+          [3988.61, 32],
+        ],
+        bids: [
+          [3988.51, 56],
+          [3988.5, 15],
+        ],
+      },
+    }
     const manager = createOrderbookSubscriptionManager({
-      getSnapshot: async () => ({
-        data: {
-          sequence: 16,
-          asks: [
-            ['3988.60', '47'],
-            ['3988.61', '32'],
-          ],
-          bids: [
-            ['3988.51', '56'],
-            ['3988.50', '15'],
-          ],
-        },
-      }),
+      getSnapshot: async () => snapshot,
       createWebSocket: (market) => {
         assert.equal(market, 'futures')
         socket = new FakeManagedWebSocket()
@@ -584,6 +585,19 @@ describe('Orderbook subscriptions', function () {
     socket.makeAvailable()
     socket.ack()
     await flushTasks()
+
+    assert.deepEqual(updates.at(-1).asks, [
+      ['3988.6', '47'],
+      ['3988.61', '32'],
+    ])
+    assert.deepEqual(updates.at(-1).bids, [
+      ['3988.51', '56'],
+      ['3988.5', '15'],
+    ])
+    assert.deepEqual(snapshot.data.asks, [
+      [3988.6, 47],
+      [3988.61, 32],
+    ])
 
     socket.push({
       type: 'message',
@@ -606,7 +620,7 @@ describe('Orderbook subscriptions', function () {
 
     assert.equal(updates.at(-1).sequence, 18)
     assert.equal(updates.at(-1).bids[1][1], '44')
-    assert.deepEqual(updates.at(-1).asks, [['3988.60', '47']])
+    assert.deepEqual(updates.at(-1).asks, [['3988.6', '47']])
 
     manager.unsubscribe({ symbol: 'XBTUSDTM', market: 'futures' }, callback)
     assert.equal(socket.closed, true)
