@@ -208,6 +208,7 @@ Version 1 is a breaking release with no v0 compatibility layer.
 * **WebSockets:** Replace `createSpotWebSocketClient()` and `createFuturesWebSocketClient()` with `newPublicWebSocket({ market })` or `newAuthenticatedWebSocket({ market })`.
 * **Logging:** Replace the custom `logger` option with `DEBUG=kucoin:*`.
 * **Orderbook:** The `orderbook` grouping is retained and now supports multiple independent subscribers and omitted depth without truncating updates.
+* **Margin ETF:** `margin.market.getETFInfo()` is no longer available; the `/api/v3/etf/info` request has been removed from the client.
 * **REST definitions:** `spot.market.getPartOrderBook()` now uses `{ size, symbol }` to match `/api/v1/market/orderbook/level2_{size}`. Corrected authentication, signing, request serialization, endpoint paths and HTTP methods take effect without compatibility aliases.
 
 ## Development
