@@ -15,9 +15,10 @@ function assertMarket(market) {
   }
 }
 
-function copyLevels(levels) {
+function copyLevels(levels, depth) {
   if (!Array.isArray(levels)) return []
-  return levels
+  const selectedLevels = depth === undefined ? levels : levels.slice(0, depth)
+  return selectedLevels
     .filter((level) => Array.isArray(level) && level.length >= 2)
     .map(([price, size]) => [price, size])
 }
@@ -32,6 +33,15 @@ function cloneSnapshot(snapshot) {
     ...snapshot,
     asks: copyLevels(snapshot.asks),
     bids: copyLevels(snapshot.bids),
+  }
+}
+
+function cloneSnapshotAtDepth(snapshot, depth) {
+  return {
+    sequence: snapshot.sequence,
+    time: snapshot.time,
+    asks: copyLevels(snapshot.asks, depth),
+    bids: copyLevels(snapshot.bids, depth),
   }
 }
 
@@ -415,17 +425,12 @@ export function createOrderbookSubscriptionManager({
       return
     }
     if (depth === undefined) {
-      callback(orderbook)
+      callback(cloneSnapshot(orderbook))
       return
     }
     if (!params?.initial && params?.minModifiedIndex >= Number(depth)) return
 
-    callback({
-      sequence: orderbook.sequence,
-      time: orderbook.time,
-      asks: orderbook.asks.slice(0, depth),
-      bids: orderbook.bids.slice(0, depth),
-    })
+    callback(cloneSnapshotAtDepth(orderbook, depth))
   }
 
   function subscribe({ symbol, market = 'spot', depth }, callback) {

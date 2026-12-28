@@ -260,6 +260,59 @@ describe('Orderbook subscriptions', function () {
     manager.unsubscribe({ symbol: 'BTC-USDT' }, fullCallback)
   })
 
+  it('isolates delivered orderbooks from internal and subscriber state', async function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const fullUpdates = []
+    const depthUpdates = []
+    const fullBooks = () => fullUpdates.filter(Boolean)
+    const depthBooks = () => depthUpdates.filter(Boolean)
+    const fullCallback = (book) => fullUpdates.push(book)
+    const depthCallback = (book) => depthUpdates.push(book)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, fullCallback)
+    manager.subscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallback)
+    socket.makeAvailable()
+    await flushTasks()
+
+    fullBooks()[0].asks[0][1] = '999'
+    fullBooks()[0].asks.push(['1', '1'])
+    depthBooks()[0].asks[0][1] = '999'
+    depthBooks()[0].asks.push(['1', '1'])
+
+    socket.push(
+      spotUpdate({
+        start: 10,
+        end: 11,
+        asks: [['102', '0', '11']],
+        bids: [['89', '7', '11']],
+      }),
+    )
+
+    assert.deepEqual(fullBooks()[1].asks, [
+      ['100', '1'],
+      ['101', '2'],
+      ['103', '4'],
+    ])
+    assert.deepEqual(fullBooks()[1].bids, [
+      ['90', '5'],
+      ['89', '7'],
+    ])
+    assert.deepEqual(depthBooks()[1].asks, [
+      ['100', '1'],
+      ['101', '2'],
+    ])
+
+    manager.unsubscribe({ symbol: 'BTC-USDT', depth: 2 }, depthCallback)
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, fullCallback)
+  })
+
   it('replays cached updates onto a snapshot and recovers from sequence gaps and reconnects', async function () {
     const sockets = []
     const snapshots = [spotSnapshot(10), spotSnapshot(20), spotSnapshot(30)]
