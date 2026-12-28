@@ -238,6 +238,13 @@ class OrderbookManager extends EventEmitter {
 
     if (price === 0) return undefined
 
+    if (Number(change.size) === 0) {
+      const index = levels.findIndex((entry) => Number(entry[0]) === price)
+      if (index === -1) return undefined
+      levels.splice(index, 1)
+      return index
+    }
+
     let index = levels.findIndex((entry) => {
       const entryPrice = Number(entry[0])
       return side === 'asks' ? entryPrice >= price : entryPrice <= price
@@ -248,8 +255,7 @@ class OrderbookManager extends EventEmitter {
       return levels.length - 1
     }
     if (Number(levels[index][0]) === price) {
-      if (Number(change.size) === 0) levels.splice(index, 1)
-      else levels[index][1] = change.size
+      levels[index][1] = change.size
       return index
     }
 

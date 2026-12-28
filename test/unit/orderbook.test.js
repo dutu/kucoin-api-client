@@ -226,6 +226,47 @@ describe('Orderbook subscriptions', function () {
     manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
   })
 
+  it('ignores zero-size spot updates for absent levels while advancing sequence', async function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+    const books = () => updates.filter(Boolean)
+
+    manager.subscribe({ symbol: 'BTC-USDT' }, callback)
+    socket.makeAvailable()
+    await flushTasks()
+
+    socket.push(
+      spotUpdate({
+        start: 11,
+        end: 12,
+        asks: [['104', '0', '11']],
+      }),
+    )
+    assert.equal(books().length, 1)
+
+    socket.push(
+      spotUpdate({
+        start: 13,
+        end: 13,
+        asks: [['98', '7', '13']],
+      }),
+    )
+    assert.equal(books().length, 2)
+    assert.equal(books().at(-1).sequence, 13)
+    assert.equal(books().at(-1).asks.some(([price]) => price === '104'), false)
+    assert.equal(books().at(-1).asks[0][0], '98')
+
+    manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
+  })
+
   it('ignores stale snapshot responses after reconnect', async function () {
     const sockets = []
     const resolvers = []
@@ -319,6 +360,59 @@ describe('Orderbook subscriptions', function () {
 
     manager.unsubscribe({ symbol: 'XBTUSDTM', market: 'futures' }, callback)
     assert.equal(socket.closed, true)
+  })
+
+  it('ignores zero-size futures updates for absent levels while advancing sequence', async function () {
+    let socket
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => ({
+        data: {
+          sequence: 16,
+          asks: [['3988.60', '47']],
+          bids: [['3988.51', '56']],
+        },
+      }),
+      createWebSocket: () => {
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const updates = []
+    const callback = (book) => updates.push(book)
+    const books = () => updates.filter(Boolean)
+
+    manager.subscribe({ symbol: 'XBTUSDTM', market: 'futures' }, callback)
+    socket.makeAvailable()
+    await flushTasks()
+
+    socket.push({
+      type: 'message',
+      subject: 'level2',
+      data: {
+        sequence: 17,
+        change: '3988.40,buy,0',
+        timestamp: 100,
+      },
+    })
+    assert.equal(books().length, 1)
+
+    socket.push({
+      type: 'message',
+      subject: 'level2',
+      data: {
+        sequence: 18,
+        change: '3988.40,buy,44',
+        timestamp: 101,
+      },
+    })
+    assert.equal(books().length, 2)
+    assert.equal(books().at(-1).sequence, 18)
+    assert.deepEqual(books().at(-1).bids, [
+      ['3988.51', '56'],
+      ['3988.40', '44'],
+    ])
+
+    manager.unsubscribe({ symbol: 'XBTUSDTM', market: 'futures' }, callback)
   })
 
   it('aborts an in-flight snapshot when the final subscriber is removed', async function () {
