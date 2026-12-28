@@ -137,6 +137,55 @@ describe('Orderbook subscriptions', function () {
     manager.unsubscribe({ symbol: 'BTC-USDT' }, callback)
   })
 
+  it('requires depth to be a positive integer', async function () {
+    let socket
+    let webSocketsCreated = 0
+    const manager = createOrderbookSubscriptionManager({
+      getSnapshot: async () => spotSnapshot(10),
+      createWebSocket: () => {
+        webSocketsCreated += 1
+        socket = new FakeManagedWebSocket()
+        return socket
+      },
+    })
+    const callback = () => {}
+    const error = {
+      name: 'TypeError',
+      message: 'depth must be a positive integer',
+    }
+
+    for (const depth of [0, -1, 1.5, NaN, Infinity, '2']) {
+      assert.throws(
+        () => manager.subscribe({ symbol: 'BTC-USDT', depth }, callback),
+        error,
+        `depth ${String(depth)} should be rejected`,
+      )
+    }
+    assert.equal(webSocketsCreated, 0)
+
+    manager.subscribe({ symbol: 'BTC-USDT', depth: 1 }, callback)
+    socket.makeAvailable()
+    socket.ack()
+    await flushTasks()
+
+    assert.equal(webSocketsCreated, 1)
+    socket.push(
+      spotUpdate({
+        start: 10,
+        end: 11,
+        asks: [['101', '0', '11'], ['102', '9', '11']],
+      }),
+    )
+
+    assert.throws(
+      () => manager.unsubscribe({ symbol: 'BTC-USDT', depth: 0 }, callback),
+      error,
+    )
+    assert.equal(socket.closed, false)
+
+    manager.unsubscribe({ symbol: 'BTC-USDT', depth: 1 }, callback)
+  })
+
   it('shares one feed, supports multiple subscribers and handles omitted depth', async function () {
     const sockets = []
     const manager = createOrderbookSubscriptionManager({

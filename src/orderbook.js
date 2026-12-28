@@ -15,6 +15,12 @@ function assertMarket(market) {
   }
 }
 
+function assertDepth(depth) {
+  if (depth !== undefined && (!Number.isInteger(depth) || depth <= 0)) {
+    throw new TypeError('depth must be a positive integer')
+  }
+}
+
 function copyLevels(levels, depth) {
   if (!Array.isArray(levels)) return []
   const selectedLevels = depth === undefined ? levels : levels.slice(0, depth)
@@ -472,6 +478,7 @@ export function createOrderbookSubscriptionManager({
     if (typeof callback !== 'function') {
       throw new TypeError('A subscription callback function is required')
     }
+    assertDepth(depth)
 
     const managerKey = subscriptionKey(symbol, market)
     let manager = managers.get(managerKey)
@@ -513,6 +520,7 @@ export function createOrderbookSubscriptionManager({
 
   function unsubscribe({ symbol, market = 'spot', depth }, callback) {
     assertMarket(market)
+    assertDepth(depth)
     const managerKey = subscriptionKey(symbol, market)
     const manager = managers.get(managerKey)
     const byDepth = registrations.get(managerKey)
