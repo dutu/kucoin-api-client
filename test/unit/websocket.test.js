@@ -366,6 +366,47 @@ describe('WebSocket transport and lifecycle', function () {
     )
   })
 
+  it('rejects duplicate subscription IDs without changing existing state', async function (t) {
+    const { socket, webSocket } = await createAvailablePublicWebSocket(t)
+    const firstTopic = '/market/ticker:BTC-USDT'
+    const secondTopic = '/market/ticker:ETH-USDT'
+    const firstCallback = t.mock.fn()
+    const secondCallback = t.mock.fn()
+    const id = 'shared-id'
+
+    webSocket.subscribe({ id, topic: firstTopic }, firstCallback)
+    const sentAfterFirstSubscription = socket.send.mock.callCount()
+
+    assert.throws(
+      () => webSocket.subscribe({ id, topic: secondTopic }, secondCallback),
+      {
+        message: 'Subscription ID "shared-id" is already in use',
+      },
+    )
+    assert.equal(socket.send.mock.callCount(), sentAfterFirstSubscription)
+
+    socket.message({
+      type: 'message',
+      topic: firstTopic,
+      data: { price: '1' },
+    })
+    socket.message({
+      type: 'message',
+      topic: secondTopic,
+      data: { price: '2' },
+    })
+    assert.equal(firstCallback.mock.callCount(), 1)
+    assert.equal(secondCallback.mock.callCount(), 0)
+
+    webSocket.unsubscribe({ id })
+    assert.deepEqual(
+      socket.send.mock.calls
+        .map((call) => JSON.parse(call.arguments[0]))
+        .filter((message) => message.type === 'unsubscribe'),
+      [{ id, response: true, topic: firstTopic, type: 'unsubscribe' }],
+    )
+  })
+
   it('removes all matching local callbacks when unsubscribing by topic', async function (t) {
     const { socket, webSocket } = await createAvailablePublicWebSocket(t)
     const topic = '/market/ticker:BTC-USDT'

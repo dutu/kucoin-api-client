@@ -141,6 +141,10 @@ function createSubscriptionStore() {
   const topics = new Map()
 
   function add(subscription, callback) {
+    if (subscriptions.has(subscription.id)) {
+      throw new Error(`Subscription ID "${subscription.id}" is already in use`)
+    }
+
     const subscriptionTopics = new Set(expandedTopics(subscription.topic))
     subscriptions.set(subscription.id, {
       subscription,
