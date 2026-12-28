@@ -2,32 +2,32 @@
 
 [![Tests](https://github.com/dutu/kucoin-api-client/actions/workflows/nodejs-ci.yml/badge.svg)](https://github.com/dutu/kucoin-api-client/actions/workflows/nodejs-ci.yml)
 
-**kucoin-api-client** is a lightweight Node.js wrapper for the KuCoin Classic REST and WebSocket APIs, with configurable orderbook management, automatic WebSocket reconnection and optional SOCKS proxy routing. It does not implement Unified Trading Account (UTA) endpoints.
+A lightweight Node.js wrapper for the KuCoin Classic REST and WebSocket APIs, with optional SOCKS proxy support.
 
-## Requirements and installation
+## Installation
 
-Requires Node.js 22.13.0 or later.
+Requires Node.js 22.13.0 or later. Uses native ES modules (ESM).
 
 ```sh
 npm install kucoin-api-client
 ```
 
-The package uses native ES modules (ESM). Use a `.mjs` file or set `"type": "module"` in your project's `package.json`.
-
-## Quick start
-
-The package exports `Kucoin` as both the default and a named export.
+## Usage
 
 ```js
 import Kucoin from 'kucoin-api-client'
 
 const kucoin = new Kucoin()
-const response = await kucoin.spot.market.getServerTime()
+const response = await kucoin.spot.market.getTicker({ symbol: 'BTC-USDT' })
 
 console.log(response.data)
 ```
 
-Authenticated operations require all four credential fields:
+`Kucoin` is available as both a default and a named export.
+
+### Configuration
+
+All constructor options are optional. Authenticated operations require all four credential options.
 
 ```js
 const kucoin = new Kucoin({
@@ -38,183 +38,108 @@ const kucoin = new Kucoin({
 })
 ```
 
-Grant only the permissions required by the application. Never commit or log API credentials.
-
-## Configuration
-
-`new Kucoin(options)` accepts one optional object.
-
 | Option | Description | Default |
 | --- | --- | --- |
-| `apiKey` | KuCoin API key | None |
-| `apiSecret` | KuCoin API secret | None |
-| `apiPassphrase` | Passphrase specified when creating the API key | None |
-| `apiKeyVersion` | API key version shown in KuCoin API management | None |
-| `onApiCallRateInfo` | Callback receiving `limit`, `remaining` and `reset` response-header values, including for failed HTTP responses | None |
-| `restTimeout` | Axios timeout for REST requests, in milliseconds | `5000` |
-| `socksProxyUri` | SOCKS proxy URI for all REST and WebSocket traffic | Direct connection |
+| `apiKey` | API key | — |
+| `apiSecret` | API secret | — |
+| `apiPassphrase` | API passphrase | — |
+| `apiKeyVersion` | API key version | — |
+| `restTimeout` | REST timeout in milliseconds (`0` disables it) | `5000` |
+| `onApiCallRateInfo` | Rate-limit callback receiving `{ limit, remaining, reset }` | — |
+| `socksProxyUri` | SOCKS proxy URI | Direct connection |
 
-Credentials are optional for public operations. Authenticated REST methods reject when any credential field is missing. `newAuthenticatedWebSocket()` and Spot `orderbook.subscribe()` throw synchronously when credentials are incomplete. An explicit `restTimeout` of `0` disables the REST timeout.
+## REST API
 
-### Debug logging
+Methods are grouped as follows:
 
-Logging uses the [`debug`](https://www.npmjs.com/package/debug) package and is disabled by default:
+| API group | Subgroups |
+| --- | --- |
+| `kucoin.account` | `account`, `subAccount`, `deposit`, `withdrawal`, `transfer`, `fee` |
+| `kucoin.spot` | `market`, `order` |
+| `kucoin.margin` | `market`, `orders`, `debit`, `credit`, `riskLimit` |
+| `kucoin.futures` | `market` (full orderbook snapshot and WebSocket tokens) |
+
+Pass endpoint parameters as an object using the names in the [official KuCoin API documentation](https://www.kucoin.com/docs-new). Methods return the original KuCoin response envelope, including `code` and `data`.
+
+Failed REST requests reject with an `Error` and, when available, `code`, `status`, `statusText`, `retryAfter`, `rateLimitReset`, `method` and `path` properties.
+
+The wrapper does not enforce rate limits or retry REST requests. `onApiCallRateInfo`, when configured, receives rate-limit headers from HTTP responses, including HTTP 429. `reset` and `rateLimitReset` preserve KuCoin's reset countdown in milliseconds.
+
+## WebSocket API
+
+```js
+const ws = kucoin.newPublicWebSocket({ automaticOpen: false })
+
+ws.on('error', (error) => console.error(error.message))
+
+const id = ws.subscribe(
+  { topic: '/market/ticker:BTC-USDT' },
+  (message) => console.log(message),
+)
+
+await ws.connect()
+
+// When no longer needed:
+// ws.unsubscribe({ id })
+// ws.close()
+```
+
+- `newPublicWebSocket(options)` creates a public connection.
+- `newAuthenticatedWebSocket(options)` creates an authenticated connection and requires credentials.
+
+Both return a [`forever-websocket`](https://github.com/dutu/forever-websocket) v2 instance. Options include `market` (`'spot'` by default or `'futures'`) and the standard WebSocket lifecycle options.
+
+Connections open automatically unless `automaticOpen: false` is specified. Use the `available` event to detect when KuCoin has welcomed the connection. A fresh WebSocket token and heartbeat settings are obtained for each connection attempt. Subscriptions are restored automatically after reconnecting.
+
+The server determines the default heartbeat settings. Customize the heartbeat with `ping` and the inactivity timeout with `timeout`. Missing protocol pongs trigger reconnection according to the reconnect policy.
+
+`ws.subscribe(subscription, callback)` returns the subscription ID. The subscription object uses the fields from the KuCoin API documentation. Callbacks receive the corresponding exchange messages, including subscription acknowledgements and errors.
+
+Use `ws.unsubscribe({ id })` to remove an individual subscription or `ws.unsubscribe({ topic })` to remove registrations for that topic. Call `ws.close()` when the connection is no longer needed to stop reconnection.
+
+## Orderbook
+
+The client includes optional Spot and Futures orderbook management, with automatic synchronization and configurable depth.
+
+See [ORDERBOOK.md](https://github.com/dutu/kucoin-api-client/blob/master/ORDERBOOK.md).
+
+## SOCKS proxy
+
+```js
+const kucoin = new Kucoin({
+  socksProxyUri: 'socks5h://127.0.0.1:1080',
+})
+```
+
+Supported schemes: `socks`, `socks4`, `socks4a`, `socks5` and `socks5h`. Specify a host and port. Authentication can be included in the URI.
+
+`socks`, `socks4a` and `socks5h` resolve destination hostnames through the proxy; `socks4` and `socks5` resolve them locally. All REST and WebSocket traffic uses the configured proxy, with no direct-connection fallback or environment proxy overrides.
+
+## Debug logging
+
+Logging is disabled by default. Enable it using:
 
 ```sh
 DEBUG=kucoin:* node app.js
 ```
 
-| Namespace | Output |
-| --- | --- |
-| `kucoin:rest` | REST method, endpoint path and predefined completion or failure category |
-| `kucoin:ws:pub` | Public WebSocket lifecycle events |
-| `kucoin:ws:auth` | Authenticated WebSocket lifecycle events |
-| `kucoin:orderbook` | Orderbook snapshot and synchronization events |
+Available namespaces: `kucoin:rest`, `kucoin:ws:pub`, `kucoin:ws:auth`, `kucoin:orderbook`.
 
-Debug output does not include request or response bodies, query parameters, API keys, signatures, passphrases, WebSocket tokens or proxy credentials.
+## Upgrading from 0.x
 
-## REST API
+Version 1 introduces breaking changes:
 
-REST methods preserve KuCoin's response envelope and are grouped on the client:
-
-* `kucoin.account`: `account`, `subAccount`, `deposit`, `withdrawal`, `transfer`, and `fee`
-* `kucoin.spot`: `market` and `order`
-* `kucoin.margin`: `market`, `orders`, `debit`, `credit`, and `riskLimit`
-* `kucoin.futures`: `market`
-
-Pass endpoint parameters in one object using the names from the [KuCoin API documentation](https://www.kucoin.com/docs-new). Public methods can be called without credentials. Authenticated methods send the configured API key version and sign KuCoin's unencoded logical URL (the path and query string before URL encoding) and the exact transmitted JSON body when one is sent, while transmitting URL-encoded path and query values.
-
-The client does not enforce rate limits or retry REST requests. Handle request frequency and retries in the application. `onApiCallRateInfo` receives KuCoin's rate-limit headers for HTTP responses, including 429 responses. A transport failure can occur after KuCoin has accepted a state-changing request, so verify the result before retrying.
-
-REST and exchange failures reject with a standard JavaScript `Error`. When available, the error includes `code`, `status`, `statusText`, `retryAfter`, `rateLimitReset`, `method`, and `path`. `rateLimitReset` preserves KuCoin's `gw-ratelimit-reset` countdown in milliseconds. Redirects are not followed, and HTTP 401/403 response details are omitted to reduce credential exposure.
-
-## WebSocket API
-
-### Public connections
-
-```js
-import Kucoin from 'kucoin-api-client'
-
-const kucoin = new Kucoin()
-const ws = kucoin.newPublicWebSocket({
-  market: 'spot', // "spot" (default) or "futures"
-  automaticOpen: false,
-})
-
-ws.on('error', (error) => console.error(error.message))
-
-ws.subscribe(
-  { topic: '/market/ticker:BTC-USDT', response: true },
-  (message) => console.log(message),
-)
-
-await ws.connect()
-```
-
-Each call returns an independent [`forever-websocket`](https://www.npmjs.com/package/forever-websocket) v2 instance. Objects passed to `ws.send()` are serialized to JSON automatically.
-
-### Authenticated connections
-
-```js
-import Kucoin from 'kucoin-api-client'
-
-const kucoin = new Kucoin({
-  apiKey: process.env.KUCOIN_API_KEY,
-  apiSecret: process.env.KUCOIN_API_SECRET,
-  apiPassphrase: process.env.KUCOIN_API_PASSPHRASE,
-  apiKeyVersion: process.env.KUCOIN_API_KEY_VERSION,
-})
-
-const ws = kucoin.newAuthenticatedWebSocket({
-  market: 'spot',
-  automaticOpen: false,
-})
-
-await ws.connect()
-```
-
-The client requests a fresh token and instance server before every connection attempt, including reconnects. The token and request headers are never written to debug output. Public and authenticated factories accept `market: 'spot'` or `market: 'futures'` and strip transport overrides that could bypass token retrieval or SOCKS routing.
-
-### Lifecycle and subscriptions
-
-Connections open automatically by default. Set `automaticOpen: false` to register listeners before calling `connect()`. `reconnect`, `connectTimeout`, `timeout`, `ping`, and other `forever-websocket` v2 options are accepted.
-
-After receipt of KuCoin's matching `welcome` message, the connection becomes available and stored subscriptions are sent. If the connection is replaced, the client obtains a new token and restores all local subscriptions after the next welcome message. Calling `ws.close()` stops reconnection.
-
-Use `ws.subscribe(subscription, callback)` to register a callback and return its generated subscription ID. Use `ws.unsubscribe({ id })` or `ws.unsubscribe({ topic })` to release local subscription state. The exchange is unsubscribed from each topic only after the final local subscriber using that topic is removed, including overlapping multi-symbol subscriptions. An explicitly supplied `id` must be a non-empty string and unique among active subscriptions; when `id` is omitted or `undefined`, the client generates a UUID. Exceptions and rejected promises from subscriber callbacks are isolated and do not interrupt message dispatch or delivery to other subscribers.
-
-KuCoin exchange error messages are delivered unchanged to the matching subscription callback when their `id` matches a local subscription, or to all matching callbacks when they identify a subscribed topic. Connection-level errors that cannot be matched to a subscription are emitted as local `Error` events with the exchange `code` and a sanitized message.
-
-By default, the heartbeat interval, pong deadline and general inactivity timeout come from the token response and are refreshed for every connection. Each KuCoin protocol ping starts a separate deadline equal to the advertised `pingTimeout`; a matching pong clears it, while other traffic does not. Missing pongs terminate the connection and use the normal reconnect policy. An explicit `ping` option customizes or disables the protocol heartbeat, while an explicit `timeout` customizes the general inactivity timeout.
-
-## Orderbook management
-
-```js
-const kucoin = new Kucoin({
-  apiKey: process.env.KUCOIN_API_KEY,
-  apiSecret: process.env.KUCOIN_API_SECRET,
-  apiPassphrase: process.env.KUCOIN_API_PASSPHRASE,
-  apiKeyVersion: process.env.KUCOIN_API_KEY_VERSION,
-})
-
-function onOrderbook(orderbook) {
-  if (!orderbook) {
-    console.log('Orderbook is being synchronized')
-    return
-  }
-  console.log(orderbook.sequence, orderbook.asks, orderbook.bids)
-}
-
-kucoin.orderbook.subscribe(
-  { market: 'spot', symbol: 'BTC-USDT', depth: 20 },
-  onOrderbook,
-)
-
-// Later, release this subscriber:
-kucoin.orderbook.unsubscribe(
-  { market: 'spot', symbol: 'BTC-USDT', depth: 20 },
-  onOrderbook,
-)
-```
-
-`subscribe()` accepts `market: 'spot'` (default), `symbol`, an optional positive-integer `depth`, and a callback. When `depth` is omitted, callbacks receive the full maintained orderbook. When it is set, callbacks always receive the depth-limited initial synchronized book, including when joining an already synchronized subscription; subsequent changes trigger an update only when they affect the requested top levels. Price and quantity values are normalized to strings in delivered orderbooks, including numeric Futures REST snapshot levels, without modifying the original REST response. Each callback receives its own copy of the `asks` and `bids` arrays and price levels, so changes made to a delivered orderbook do not affect the maintained book or other callbacks. Exceptions and rejected promises from subscriber callbacks are isolated and do not interrupt orderbook synchronization or delivery to other subscribers.
-
-To remove a subscriber, call `unsubscribe({ market, symbol, depth }, callback)` with the same callback reference and exact subscription options. An omitted `depth` identifies a full-orderbook subscriber and must also be omitted when unsubscribing; `depth: 20` only removes the callback registered for `depth: 20`. Passing a different depth than the one used to subscribe throws instead of removing another subscriber. `market` defaults to `'spot'`, so omitting it is equivalent to passing `market: 'spot'`.
-
-Subscribers for the same market and symbol share one WebSocket feed and one snapshot synchronizer. Buffered WebSocket updates are replayed against a REST snapshot, sequence gaps trigger a fresh snapshot, and reconnects reset and resynchronize the book. Callbacks receive `undefined` when synchronization is lost, including WebSocket transport errors and subscription-scoped exchange errors; the shared book, buffered updates, and any in-flight snapshot are cleared before notification so stale books are not delivered to existing or newly registered subscribers. Initial and reconnected sessions request a snapshot only after KuCoin acknowledges the subscription or sends the first valid incremental update, so the feed is active before the snapshot is captured. A valid update after a subscription-scoped exchange error restarts snapshot synchronization without requiring a new acknowledgement. Up to 1,000 recent updates are buffered while awaiting a snapshot; if persistent failures discard older updates, synchronization waits for a snapshot that overlaps the retained window. Multiple callbacks and multiple depths are tracked independently. Removing the final subscriber closes the underlying feed and releases its snapshot loop.
-
-Spot subscriptions validate credentials synchronously before opening a WebSocket. The Spot full-orderbook snapshot endpoint requires credentials; the Futures snapshot is public. The official [KuCoin API documentation](https://www.kucoin.com/docs-new) remains the source of truth for endpoint fields and limits.
-
-## SOCKS proxy
-
-`socksProxyUri` routes REST requests, WebSocket token requests, public and authenticated WebSocket connections, orderbook snapshots and orderbook subscriptions through one shared SOCKS agent:
-
-```js
-const kucoin = new Kucoin({
-  socksProxyUri: 'socks5h://user:password@127.0.0.1:1080',
-})
-```
-
-Supported schemes are `socks:`, `socks4:`, `socks4a:`, `socks5:` and `socks5h:`. A host and explicit port from 1 to 65535 are required. `socks5h:`, `socks4a:` and `socks:` delegate destination DNS resolution to the proxy; `socks5:` and `socks4:` resolve locally.
-
-Invalid proxy configuration throws during construction without including the supplied URI in the error. An unavailable proxy fails the request or connection without a direct-connection fallback. Environment proxy variables do not override the selected network path.
-
-## Migrating from v0.x
-
-Version 1 is a breaking release with no v0 compatibility layer.
-
-* **Runtime and packaging:** Node.js 22.13.0+, native ESM and npm.
-* **Constructor:** Pass credentials and settings in one options object: `new Kucoin({ apiKey, apiSecret, apiPassphrase, apiKeyVersion, socksProxyUri })`. Passing the legacy second constructor argument throws a migration error before a client is created.
-* **WebSockets:** Replace `createSpotWebSocketClient()` and `createFuturesWebSocketClient()` with `newPublicWebSocket({ market })` or `newAuthenticatedWebSocket({ market })`.
-* **Logging:** Replace the custom `logger` option with `DEBUG=kucoin:*`.
-* **Orderbook:** The `orderbook` grouping is retained and now supports multiple independent subscribers and omitted depth without truncating updates.
-* **Margin ETF:** `margin.market.getETFInfo()` is no longer available; the `/api/v3/etf/info` request has been removed from the client.
-* **REST definitions:** `spot.market.getPartOrderBook()` now uses `{ size, symbol }` to match `/api/v1/market/orderbook/level2_{size}`. Corrected authentication, signing, request serialization, endpoint paths and HTTP methods take effect without compatibility aliases.
+- Native ES modules and Node.js 22.13.0 or later.
+- A single constructor options object, including `socksProxyUri`.
+- Replace `createSpotWebSocketClient()` and `createFuturesWebSocketClient()` with the new WebSocket factories.
+- Replace the `logger` option with `debug` logging.
+- `spot.market.getPartOrderBook()` accepts `{ size, symbol }`.
+- `margin.market.getETFInfo()` has been removed.
 
 ## Development
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for offline tests, read-only integration tests, credentials and CI details.
+See [DEVELOPMENT.md](https://github.com/dutu/kucoin-api-client/blob/master/DEVELOPMENT.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/dutu/kucoin-api-client/blob/master/LICENSE)
